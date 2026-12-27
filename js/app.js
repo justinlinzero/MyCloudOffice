@@ -3,6 +3,7 @@
   const AI = window.MCO.AI;
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
+  const APP_VERSION = 'V2.7.1';
 
   let state = S.loadState();
   let activeTab = 'today';
@@ -29,6 +30,9 @@
   let lastLinePingAt = 0;
   let isPingingLine = false;
   let linePollTimer = null;
+  let swRegistration = null;
+  let swReloading = false;
+  let lastSwCheckAt = 0;
   let worklogFilter = 'today';
   let worklogSearch = '';
   let worklogShowAll = false;
@@ -504,47 +508,6 @@
     updateFolderSyncUI();
     updateLineSyncUI();
     updateStorageMeter();
-  }
-
-  function updateStorageMeter() {
-    if (!S || typeof S.getStorageUsage !== 'function') return;
-    const usage = S.getStorageUsage();
-    const tag = $('storage-usage-tag');
-    const fill = $('storage-meter-fill');
-    const note = $('storage-usage-note');
-    const mbStr = usage.mb.toFixed(2);
-    if (tag) {
-      tag.classList.remove('live', 'warn');
-      tag.textContent = mbStr + ' MB / 約 5 MB';
-      if (usage.percent >= 75) tag.classList.add('warn');
-      else tag.classList.add('live');
-    }
-    if (fill) {
-      fill.style.width = Math.max(2, usage.percent) + '%';
-      fill.classList.remove('warn', 'danger');
-      if (usage.percent >= 85) fill.classList.add('danger');
-      else if (usage.percent >= 65) fill.classList.add('warn');
-    }
-    if (note) {
-      if (usage.percent >= 75) {
-        note.textContent = '本機空間已用 ' + usage.percent + '%，建議先「匯出 JSON」備份並清理舊截圖附件避免無法儲存。';
-      } else {
-        note.textContent = '目前本機已用 ' + usage.percent + '%（約 ' + mbStr + ' MB）；資料保存在本機瀏覽器與已連結的 OneDrive 資料夾。';
-      }
-    }
-  }
-
-  function openWorkLogEditModal(logId) {
-    const log = (state.workLogs || []).find((x) => x.id === logId);
-    if (!log) return;
-    updateProjectDatalist();
-    $('worklog-edit-id').value = log.id;
-    $('worklog-edit-date').value = log.date || S.todayStr();
-    $('worklog-edit-time').value = log.time || S.nowTimeStr();
-    $('worklog-edit-project').value = log.project || '';
-    $('worklog-edit-source').value = log.source || '手動';
-    $('worklog-edit-text').value = log.text || '';
-    openOverlay('worklog-modal');
   }
 
   function updateLineSyncUI() {
@@ -1380,6 +1343,8 @@
     const lineTokenEl = $('line-gas-token');
     if (lineUrlEl) lineUrlEl.value = state.settings.lineGasUrl || '';
     if (lineTokenEl) lineTokenEl.value = state.settings.lineGasToken || '';
+    const verTag = $('app-version-tag');
+    if (verTag) verTag.textContent = APP_VERSION;
     updateFolderSyncUI();
     updateLineSyncUI();
     updateStorageMeter();
@@ -2644,6 +2609,11 @@
       showToast('已下載 JSON 備份檔', 'success');
     });
 
+    const checkUpdateBtn = $('check-update-btn');
+    if (checkUpdateBtn) {
+      checkUpdateBtn.addEventListener('click', handleCheckAppUpdate);
+    }
+
     $('import-json-btn').addEventListener('click', () => $('import-json-input').click());
     $('import-json-input').addEventListener('change', (e) => {
       const file = e.target.files && e.target.files[0];
@@ -3029,6 +2999,7 @@
   }
 
   async function checkFolderUpdatesOnFocus() {
+    checkSwUpdateThrottled();
     if (LS && LS.isConfigured(state.settings)) {
       refreshLinePending({ notifyOnIncrease: true });
     }
@@ -3048,10 +3019,74 @@
   }
 
   /* ==================== Init ==================== */
+  function checkSwUpdateThrottled() {
+    if (!swRegistration) return;
+    if (Date.now() - lastSwCheckAt < 60000) return;
+    lastSwCheckAt = Date.now();
+    swRegistration.update().catch(() => null);
+  }
+
+  async function handleCheckAppUpdate() {
+    const btn = $('check-update-btn');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '檢查中...';
+    }
+    let reloading = false;
+    try {
+      const res = await fetch('./sw.js?t=' + Date.now(), { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const text = await res.text();
+      const match = text.match(/CACHE_NAME\s*=\s*['"]mycloudoffice-(v[\d.]+)['"]/i);
+      const remoteVer = match ? match[1] : '';
+      if (remoteVer && remoteVer.toUpperCase() !== APP_VERSION.toUpperCase()) {
+        reloading = true;
+        try {
+          if ('caches' in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.map((key) => caches.delete(key)));
+          }
+          if ('serviceWorker' in navigator) {
+            const regs = await navigator.serviceWorker.getRegistrations();
+            await Promise.all(regs.map((reg) => reg.unregister()));
+          }
+        } catch (err) {
+          // Proceed with reload even if cache cleanup partially fails
+        }
+        showToast('發現新版 ' + remoteVer.toUpperCase() + '，正在更新...', 'success');
+        setTimeout(() => window.location.reload(), 300);
+      } else {
+        if (swRegistration) swRegistration.update().catch(() => null);
+        showToast('目前已是最新版（' + APP_VERSION + '）', 'success');
+      }
+    } catch (err) {
+      showToast('目前離線，無法檢查更新（' + APP_VERSION + '）');
+    } finally {
+      if (btn && !reloading) {
+        btn.disabled = false;
+        btn.textContent = '檢查更新';
+      }
+    }
+  }
+
   function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return;
     if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
-    navigator.serviceWorker.register('./sw.js').catch(() => null);
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || swReloading) return;
+      swReloading = true;
+      showToast('已偵測到新版本，正在重新載入...', 'success');
+      setTimeout(() => window.location.reload(), 250);
+    });
+    navigator.serviceWorker
+      .register('./sw.js', { updateViaCache: 'none' })
+      .then((reg) => {
+        swRegistration = reg;
+        lastSwCheckAt = Date.now();
+        reg.update().catch(() => null);
+      })
+      .catch(() => null);
   }
 
   async function init() {
