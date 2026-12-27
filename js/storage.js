@@ -249,7 +249,9 @@
       settings: {
         apiKey: '',
         model: 'gemini-2.5-flash',
-        aiMode: 'auto'
+        aiMode: 'auto',
+        lineGasUrl: '',
+        lineGasToken: ''
       }
     };
   }

@@ -2,6 +2,7 @@
   const S = window.MCO.Storage;
   const AI = window.MCO.AI;
   const FS = window.MCO.FolderSync;
+  const LS = window.MCO.LineSync;
 
   let state = S.loadState();
   let activeTab = 'today';
@@ -84,6 +85,15 @@
         '系統會自動建立 state.json、BOARD.md、AI_QUEUE.md、CLAUDE.md 與 inbox/ 收件匣。API Key 絕對不會寫入資料夾。',
         '可搭配微軟 Power Automate 將標記的 Outlook 信件或 Teams 訊息自動存進 inbox/，回到網頁按「同步收件匣」就會轉成待確認提案卡。',
         '在公司版 Claude Code 打開該資料夾後，它會自動讀懂 CLAUDE.md，幫你處理 inbox/ 與 AI_QUEUE.md 並寫回看板。'
+      ]
+    },
+    lineSync: {
+      title: 'LINE 收件橋接說明',
+      items: [
+        '在「工作專用 Google 帳號」部署專案內的 integrations/line-gas/Code.gs，並接上你個人專屬的免費 LINE 官方帳號（步驟見 SETUP.md）。',
+        '手機私人 LINE 收到公事時，只需長按轉傳給這個機器人（支援文字、截圖與 #緊急 標記），完全不需在公司電腦安裝 LINE。',
+        '回到 MyCloudOffice 按「收 LINE」後，訊息會轉成待確認提案卡並寫入公司資料夾，確認存檔成功後會立刻清空雲端暫存（取後即焚）。',
+        'GAS 網址與專屬暗號只存在這個瀏覽器本機，絕對不會寫進公司 OneDrive 資料夾。'
       ]
     },
     sop: {
@@ -439,6 +449,22 @@
       }
     }
     updateFolderSyncUI();
+    updateLineSyncUI();
+  }
+
+  function updateLineSyncUI() {
+    if (!LS) return;
+    const configured = LS.isConfigured(state.settings);
+    const pullBtn = $('inbox-pull-line-btn');
+    const settingsPullBtn = $('settings-pull-line-btn');
+    const tag = $('line-settings-tag');
+    if (pullBtn) pullBtn.hidden = !configured;
+    if (settingsPullBtn) settingsPullBtn.hidden = !configured;
+    if (tag) {
+      tag.textContent = configured ? '已啟用' : '未設定';
+      tag.classList.remove('live', 'warn', 'claude');
+      if (configured) tag.classList.add('live');
+    }
   }
 
   function updateProjectDatalist() {
@@ -969,7 +995,12 @@
     if (modeSelect) modeSelect.value = state.settings.aiMode || 'auto';
     $('gemini-api-key').value = state.settings.apiKey || '';
     $('gemini-model').value = state.settings.model || 'gemini-2.5-flash';
+    const lineUrlEl = $('line-gas-url');
+    const lineTokenEl = $('line-gas-token');
+    if (lineUrlEl) lineUrlEl.value = state.settings.lineGasUrl || '';
+    if (lineTokenEl) lineTokenEl.value = state.settings.lineGasToken || '';
     updateFolderSyncUI();
+    updateLineSyncUI();
   }
 
   /* ==================== Modals ==================== */
@@ -1734,6 +1765,39 @@
     });
     $('folder-sync-btn').addEventListener('click', () => handleSyncFolder(false));
     $('inbox-sync-folder-btn').addEventListener('click', () => handleSyncFolder(false));
+    $('inbox-pull-line-btn').addEventListener('click', () => handlePullLine(false));
+    $('settings-pull-line-btn').addEventListener('click', () => handlePullLine(false));
+    $('save-line-settings-btn').addEventListener('click', () => {
+      const url = ($('line-gas-url').value || '').trim();
+      const token = ($('line-gas-token').value || '').trim();
+      state.settings.lineGasUrl = url;
+      state.settings.lineGasToken = token;
+      persist();
+      updateLineSyncUI();
+      showToast(LS && LS.isConfigured(state.settings) ? '已啟用 LINE 收件橋接' : '已儲存 LINE 設定（目前未啟用）', 'success');
+    });
+    $('clear-line-settings-btn').addEventListener('click', () => {
+      state.settings.lineGasUrl = '';
+      state.settings.lineGasToken = '';
+      $('line-gas-url').value = '';
+      $('line-gas-token').value = '';
+      $('line-test-result').hidden = true;
+      persist();
+      updateLineSyncUI();
+      showToast('已清除 LINE 收件橋接設定');
+    });
+    $('test-line-btn').addEventListener('click', async () => {
+      if (!LS) return;
+      const url = ($('line-gas-url').value || '').trim();
+      const token = ($('line-gas-token').value || '').trim();
+      const out = $('line-test-result');
+      out.hidden = false;
+      out.className = 'test-result';
+      out.textContent = '測試連線中…';
+      const res = await LS.testConnection(url, token);
+      out.className = 'test-result ' + (res.ok ? 'ok' : 'err');
+      out.textContent = res.message;
+    });
     $('folder-copy-claude-btn').addEventListener('click', () => {
       if (!FS) return;
       copyToClipboard(FS.getClaudePrompt(), '已複製指令，請貼給公司 Claude Code');
@@ -1880,6 +1944,129 @@
     btn.disabled = false;
     btn.textContent = prevLabel;
     showToast('已完成潤飾', 'success');
+  }
+
+  /* ==================== LINE Bridge Pull & Burn ==================== */
+  async function handlePullLine(isSilent) {
+    if (!LS || !LS.isConfigured(state.settings)) {
+      if (!isSilent) showToast('請先到「設定 → LINE 收件橋接」完成設定', 'error');
+      return;
+    }
+    const inboxBtn = $('inbox-pull-line-btn');
+    const settingsBtn = $('settings-pull-line-btn');
+    if (inboxBtn) {
+      inboxBtn.disabled = true;
+      inboxBtn.textContent = '收取中…';
+    }
+    if (settingsBtn) {
+      settingsBtn.disabled = true;
+      settingsBtn.textContent = '收取中…';
+    }
+
+    try {
+      const res = await LS.pullMessages(state.settings);
+      if (!res.ok) {
+        if (!isSilent) showToast(res.message || '收取 LINE 訊息失敗', 'error');
+        return;
+      }
+      const items = res.items || [];
+      if (items.length === 0) {
+        if (!isSilent) showToast('目前沒有待收的 LINE 訊息');
+        return;
+      }
+
+      const newProposals = [];
+      const ackIds = [];
+      const defaultProject = (state.tasks[0] && state.tasks[0].project) || '一般工作';
+
+      for (const item of items) {
+        const rawText = String(item.text || '').trim();
+        const compressedImg = item.imageDataUrl ? await LS.compressDataUrl(item.imageDataUrl) : '';
+        let proposalPayload;
+
+        if (isClaudeMode()) {
+          const title = rawText.replace(/^\[LINE[^\]]*\]\s*/, '').slice(0, 28) || 'LINE 轉傳截圖';
+          proposalPayload = {
+            actionType: 'create_task',
+            targetTaskId: '',
+            title,
+            project: defaultProject,
+            source: 'LINE',
+            priority: item.priority === 'high' ? 'high' : 'medium',
+            dueDate: S.offsetDate(3),
+            goal: '確認此 LINE 轉傳訊息的後續處理。',
+            context: '由手機 LINE 工作收件機器人轉傳',
+            summary: rawText.slice(0, 180) || '（含圖片附件，請點擊預覽）',
+            blocker: '',
+            rawSource: '[LINE · ' + (item.receivedAt ? item.receivedAt.slice(0, 10) : S.todayStr()) + '] ' + rawText,
+            imageDataUrl: compressedImg
+          };
+        } else {
+          proposalPayload = await AI.parseInboxInput({
+            text: rawText || '請檢視附件截圖',
+            source: 'LINE',
+            imageDataUrl: compressedImg,
+            tasks: state.tasks,
+            playbook: state.playbook,
+            settings: state.settings
+          });
+          if (item.priority === 'high') {
+            proposalPayload.priority = 'high';
+          }
+          if (compressedImg && !proposalPayload.imageDataUrl) {
+            proposalPayload.imageDataUrl = compressedImg;
+          }
+        }
+
+        newProposals.push(Object.assign({
+          id: S.genId('p'),
+          createdAt: new Date().toISOString()
+        }, proposalPayload));
+        if (item.id) ackIds.push(item.id);
+      }
+
+      state.proposals = newProposals.concat(state.proposals || []);
+      const savedLocal = S.saveState(state);
+      let safeToAck = savedLocal;
+
+      if (savedLocal && FS && FS.isConnected()) {
+        clearTimeout(folderSaveTimer);
+        const fsRes = await FS.writeStateToFolder(state);
+        if (fsRes && fsRes.conflict) {
+          folderHasUpdates = true;
+          updateFolderSyncUI();
+          showToast('已收進本機，但資料夾有外部更新，請先同步再確認雲端清除', 'error');
+          safeToAck = false;
+        } else if (!fsRes || !fsRes.ok) {
+          showToast('已收進本機，寫入資料夾失敗（已保留雲端暫存避免遺失）', 'error');
+          safeToAck = false;
+        }
+      }
+
+      renderToday();
+      renderBoard();
+      updateGlobalBadges();
+
+      if (safeToAck && ackIds.length > 0) {
+        const ackRes = await LS.ackMessages(state.settings, ackIds);
+        if (ackRes.ok) {
+          showToast('已收進 ' + newProposals.length + ' 則 LINE 訊息（雲端暫存已清空）', 'success');
+        } else {
+          showToast('已收進 ' + newProposals.length + ' 則 LINE 訊息（雲端清除稍後再試）', 'success');
+        }
+      } else if (newProposals.length > 0 && savedLocal) {
+        showToast('已收進 ' + newProposals.length + ' 則 LINE 訊息', 'success');
+      }
+    } finally {
+      if (inboxBtn) {
+        inboxBtn.disabled = false;
+        inboxBtn.textContent = '收 LINE';
+      }
+      if (settingsBtn) {
+        settingsBtn.disabled = false;
+        settingsBtn.textContent = '立即收取';
+      }
+    }
   }
 
   /* ==================== Folder Sync Handlers ==================== */

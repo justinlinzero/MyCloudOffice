@@ -480,6 +480,7 @@ button {
 
 .btn-row-compact {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -622,6 +623,10 @@ button {
 }
 
 /* Inbox */
+.card-inbox .card-head {
+  flex-wrap: wrap;
+}
+
 .card-inbox.drag-over {
   border-color: var(--primary);
   background: var(--primary-soft);

@@ -69,7 +69,10 @@
               <h2 class="section-title">萬用投遞箱</h2>
               <button type="button" class="help-btn" data-help="inbox" aria-label="萬用投遞箱說明">?</button>
             </div>
-            <button type="button" class="btn btn-soft btn-sm" id="inbox-sync-folder-btn" hidden>同步收件匣</button>
+            <div class="btn-row-compact">
+              <button type="button" class="btn btn-soft btn-sm" id="inbox-pull-line-btn" hidden>收 LINE</button>
+              <button type="button" class="btn btn-soft btn-sm" id="inbox-sync-folder-btn" hidden>同步收件匣</button>
+            </div>
           </div>
 
           <div class="source-pills" id="inbox-source-pills" role="group" aria-label="訊息來源">
@@ -259,6 +262,51 @@
             <button type="button" class="btn btn-soft" id="folder-copy-claude-btn" hidden>複製指令</button>
             <button type="button" class="btn btn-danger-ghost" id="folder-disconnect-btn" hidden>中斷連結</button>
           </div>
+        </article>
+
+        <!-- LINE 收件橋接 -->
+        <article class="card card-full" id="line-sync-card">
+          <div class="card-head">
+            <div class="title-group">
+              <h2 class="section-title">LINE 收件橋接</h2>
+              <button type="button" class="help-btn" data-help="lineSync" aria-label="LINE 收件橋接說明">?</button>
+            </div>
+            <span class="status-tag" id="line-settings-tag">未設定</span>
+          </div>
+
+          <div class="form-grid-2">
+            <label class="field">
+              <span class="field-label">GAS 網址</span>
+              <input
+                type="url"
+                id="line-gas-url"
+                class="text-input"
+                placeholder="https://script.google.com/macros/s/.../exec"
+                autocomplete="off"
+              >
+            </label>
+
+            <label class="field">
+              <span class="field-label">專屬暗號</span>
+              <input
+                type="password"
+                id="line-gas-token"
+                class="text-input"
+                placeholder="與 Code.gs 的 SECRET_TOKEN 相同"
+                autocomplete="off"
+              >
+            </label>
+          </div>
+
+          <p class="field-note" style="margin: 10px 0 14px;">網址與暗號僅保存在此瀏覽器本機，絕不會寫入公司 OneDrive 資料夾；拉取完成後立即刪除雲端暫存（取後即焚）。</p>
+
+          <div class="btn-row">
+            <button type="button" class="btn btn-primary" id="save-line-settings-btn">儲存設定</button>
+            <button type="button" class="btn btn-secondary" id="test-line-btn">測試連線</button>
+            <button type="button" class="btn btn-soft" id="settings-pull-line-btn" hidden>立即收取</button>
+            <button type="button" class="btn btn-ghost" id="clear-line-settings-btn">清除設定</button>
+          </div>
+          <div id="line-test-result" class="test-result" style="margin-top: 12px;" hidden></div>
         </article>
 
         <!-- AI 職場手冊 -->
@@ -594,6 +642,7 @@
   <script defer src="./js/storage.js"></script>
   <script defer src="./js/ai.js"></script>
   <script defer src="./js/folderSync.js"></script>
+  <script defer src="./js/lineSync.js"></script>
   <script defer src="./js/app.js"></script>
 </body>
 </html>

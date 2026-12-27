@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mycloudoffice-v2';
+const CACHE_NAME = 'mycloudoffice-v2.1';
 const ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const ASSETS = [
   './js/storage.js',
   './js/ai.js',
   './js/folderSync.js',
+  './js/lineSync.js',
   './js/app.js'
 ];
 
