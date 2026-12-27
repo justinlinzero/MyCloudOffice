@@ -1,0 +1,732 @@
+(function () {
+  window.MCO = window.MCO || {};
+
+  const DB_NAME = 'mco_fs_db';
+  const STORE_NAME = 'handles';
+  const HANDLE_KEY = 'workspace_dir';
+
+  const STATE_FILE = 'state.json';
+  const BOARD_FILE = 'BOARD.md';
+  const QUEUE_FILE = 'AI_QUEUE.md';
+  const CLAUDE_FILE = 'CLAUDE.md';
+  const INBOX_DIR = 'inbox';
+  const PROCESSED_DIR = 'processed';
+  const INBOX_README = 'README.txt';
+  const SUPPORTED_EXT = ['.json', '.md', '.txt', '.eml'];
+
+  let dirHandle = null;
+  let folderName = '';
+  let permissionState = 'disconnected'; // 'disconnected' | 'needs_permission' | 'connected'
+  let lastLoadedMtime = 0;
+  let lastSyncAt = '';
+
+  function isSupported() {
+    return typeof window.showDirectoryPicker === 'function' && Boolean(window.isSecureContext);
+  }
+
+  function isConnected() {
+    return permissionState === 'connected' && Boolean(dirHandle);
+  }
+
+  function getStatus() {
+    return {
+      supported: isSupported(),
+      permissionState,
+      folderName,
+      lastSyncAt
+    };
+  }
+
+  function getClaudePrompt() {
+    return '請閱讀本資料夾的 CLAUDE.md，處理 inbox/ 的新訊息與 AI_QUEUE.md 的交辦任務，完成後更新 state.json 與 BOARD.md。';
+  }
+
+  /* ==================== IndexedDB Handle Storage ==================== */
+  function openHandleDB() {
+    return new Promise((resolve, reject) => {
+      if (!window.indexedDB) {
+        reject(new Error('此瀏覽器不支援 IndexedDB'));
+        return;
+      }
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(STORE_NAME)) {
+          db.createObjectStore(STORE_NAME);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('無法開啟本機句柄資料庫'));
+    });
+  }
+
+  async function saveHandleToDB(handle) {
+    const db = await openHandleDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(handle, HANDLE_KEY);
+      tx.oncomplete = () => {
+        db.close();
+        resolve(true);
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error || new Error('無法儲存資料夾句柄'));
+      };
+    });
+  }
+
+  async function loadHandleFromDB() {
+    try {
+      const db = await openHandleDB();
+      return await new Promise((resolve) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).get(HANDLE_KEY);
+        req.onsuccess = () => {
+          db.close();
+          resolve(req.result || null);
+        };
+        req.onerror = () => {
+          db.close();
+          resolve(null);
+        };
+      });
+    } catch (err) {
+      return null;
+    }
+  }
+
+  async function clearHandleFromDB() {
+    try {
+      const db = await openHandleDB();
+      await new Promise((resolve) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).delete(HANDLE_KEY);
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => {
+          db.close();
+          resolve();
+        };
+      });
+    } catch (err) {
+      // Ignore cleanup errors
+    }
+  }
+
+  /* ==================== File Helpers ==================== */
+  async function getFileIfExists(directory, name) {
+    try {
+      const fh = await directory.getFileHandle(name);
+      return await fh.getFile();
+    } catch (err) {
+      return null;
+    }
+  }
+
+  async function writeTextFile(directory, name, content) {
+    const fh = await directory.getFileHandle(name, { create: true });
+    const writable = await fh.createWritable();
+    await writable.write(content);
+    await writable.close();
+    const written = await fh.getFile();
+    return written.lastModified || Date.now();
+  }
+
+  function sanitizeStateForDisk(state) {
+    // NEVER write settings or settings.apiKey to disk!
+    return {
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      tasks: Array.isArray(state.tasks) ? state.tasks : [],
+      proposals: Array.isArray(state.proposals) ? state.proposals : [],
+      playbook: Array.isArray(state.playbook) ? state.playbook : [],
+      reportDraft: Object.assign({
+        done: '',
+        inProgress: '',
+        blocked: '',
+        nextWeek: '',
+        range: 'week',
+        project: 'all',
+        updatedAt: ''
+      }, state.reportDraft || {})
+    };
+  }
+
+  function mergeDiskStateWithLocalSettings(diskObj, localSettings) {
+    const S = window.MCO.Storage;
+    const seed = S.createSeedState();
+    return {
+      version: 1,
+      updatedAt: diskObj.updatedAt || new Date().toISOString(),
+      tasks: Array.isArray(diskObj.tasks) ? diskObj.tasks : seed.tasks,
+      proposals: Array.isArray(diskObj.proposals) ? diskObj.proposals : [],
+      playbook: Array.isArray(diskObj.playbook) ? diskObj.playbook : seed.playbook,
+      reportDraft: Object.assign({}, seed.reportDraft, diskObj.reportDraft || {}),
+      settings: Object.assign({}, seed.settings, localSettings || {})
+    };
+  }
+
+  /* ==================== Markdown & Claude Instructions ==================== */
+  function buildAIQueueMarkdown(state) {
+    const S = window.MCO.Storage;
+    const queue = (state && state.tasks ? state.tasks : []).filter((t) => t.status === 'ai_working');
+    const lines = [
+      '# MyCloudOffice AI 交辦清單（AI_QUEUE）',
+      '',
+      '> 更新時間：' + new Date().toISOString(),
+      '> 待處理任務數：' + queue.length,
+      ''
+    ];
+
+    if (queue.length === 0) {
+      lines.push('目前沒有狀態為 `ai_working` 的交辦任務。', '');
+    } else {
+      lines.push('## 待處理任務', '');
+      queue.forEach((t, idx) => {
+        lines.push('### ' + (idx + 1) + '. ' + (t.title || '未命名任務'));
+        lines.push('- **taskId**：`' + t.id + '`');
+        lines.push('- **專案**：' + (t.project || '未分類'));
+        lines.push('- **優先級**：' + (t.priority || 'medium'));
+        lines.push('- **到期日**：' + (t.dueDate || '未定'));
+        lines.push('- **來源**：' + ((t.sources || []).join('、') || '無'));
+        if (t.waitingOn) {
+          lines.push('- **等待對象**：' + t.waitingOn + (t.waitingSince ? '（已等 ' + S.daysSince(t.waitingSince) + ' 天）' : ''));
+        }
+        lines.push('- **任務目標 (goal)**：' + (t.goal || '尚未填寫'));
+        lines.push('- **背景限制 (context)**：' + (t.context || '尚未填寫'));
+        lines.push('- **最新進度摘要 (summary)**：' + (t.summary || '尚未填寫'));
+        lines.push('- **下一步阻塞點 (blocker)**：' + (t.blocker || '無'));
+        lines.push('- **原始來源脈絡 (rawSource)**：' + (t.rawSource || '無'));
+        lines.push('');
+      });
+    }
+
+    const rules = state && Array.isArray(state.playbook) ? state.playbook : [];
+    if (rules.length > 0) {
+      lines.push('## 個人 AI 職場手冊（Playbook）', '');
+      rules.forEach((r) => lines.push('- ' + r));
+      lines.push('');
+    }
+
+    lines.push(
+      '## 給 Claude Code 的執行提醒',
+      '- 請先閱讀同資料夾的 `CLAUDE.md`。',
+      '- 完成上述任務草稿後，將結果寫回 `state.json`（填入 `aiDraft`、`aiOptions`、更新 `summary`，並將 `status` 改為 `"review"`）。',
+      '- 同時檢查 `inbox/` 是否有尚未整理的新訊息，並同步更新 `BOARD.md`。',
+      ''
+    );
+
+    return lines.join('\n');
+  }
+
+  function buildClaudeInstructionsMd() {
+    return [
+      '# MyCloudOffice × Claude Code 協作說明書（CLAUDE.md）',
+      '',
+      '歡迎使用 **MyCloudOffice** 本機同步工作區。本資料夾由使用者透過公司 OneDrive 與 MyCloudOffice 網頁介面共同維護，所有機密資料皆留在本機與公司環境內。',
+      '',
+      '## 資料夾結構',
+      '- `state.json`：唯一事實來源（Single Source of Truth），由網頁與 Claude Code 雙向讀寫。',
+      '- `BOARD.md`：給人快速閱讀的 Markdown 任務總表，每次更新 `state.json` 後請一併同步。',
+      '- `AI_QUEUE.md`：目前所有狀態為 `ai_working` 的交辦任務摘要清單。',
+      '- `inbox/`：外部進件區（例如 Power Automate 匯出的 Outlook / Teams 檔案、`.eml`、`.md`、`.txt`）。',
+      '- `inbox/processed/`：已解析完畢並歸檔的收件匣原始檔。',
+      '',
+      '## `state.json` 資料格式',
+      '頂層欄位必須維持合法 UTF-8 JSON（切勿寫入任何 API Key 或個人密碼）：',
+      '- `version`: 固定為 `1`',
+      '- `updatedAt`: ISO 時間字串（例如 `"2026-12-26T15:00:00.000Z"`）',
+      '- `tasks`: 任務陣列，每筆包含：',
+      '  - `id`（字串）、`title`（字串）、`project`（字串）',
+      '  - `status`：僅限 `todo` | `ai_working` | `review` | `waiting` | `done`',
+      '  - `priority`：僅限 `high` | `medium` | `low`',
+      '  - `dueDate`（`YYYY-MM-DD`）、`sources`（字串陣列，如 `["Outlook"]`）',
+      '  - `waitingOn`、`waitingSince`（`YYYY-MM-DD`）',
+      '  - `goal`、`context`、`summary`、`blocker`、`rawSource`',
+      '  - `aiDraft`（字串）、`aiOptions`（3 個應對方案的字串陣列）',
+      '  - `createdAt`、`updatedAt`、`completedAt`',
+      '- `proposals`: 待人工拍板的提案陣列，每筆包含：',
+      '  - `id`、`actionType`（`create_task` | `update_task`）、`targetTaskId`',
+      '  - `title`、`project`、`source`、`priority`、`dueDate`、`goal`、`context`、`summary`、`blocker`、`rawSource`、`imageDataUrl`、`createdAt`',
+      '- `playbook`: 個人 AI 職場手冊規則（字串陣列）',
+      '- `reportDraft`: 例會報告草稿物件（`done`、`inProgress`、`blocked`、`nextWeek`、`range`、`project`、`updatedAt`）',
+      '',
+      '## 標準作業流程',
+      '### 1. 處理 `inbox/` 新訊息',
+      '- 讀取 `inbox/` 中尚未處理的 `.json`、`.eml`、`.md`、`.txt` 檔案（忽略 `README.txt` 與隱藏檔）。',
+      '- 分析每份內容屬於哪個專案、是否關聯既有任務、關鍵日期與阻塞點。',
+      '- **重要：遵守人機拍板原則（Human-in-the-Loop）**，不要直接把新訊息寫死成正式任務或覆蓋使用者進度，請先在 `state.json` 的 `proposals` 陣列新增提案卡等待使用者在網頁核准。',
+      '- 處理完成後，將原始檔案搬移至 `inbox/processed/` 並加上時間前綴避免檔名衝突。',
+      '',
+      '### 2. 處理 `ai_working` 交辦任務',
+      '- 掃描 `state.json` 中 `status === "ai_working"` 的任務（也可搭配 `AI_QUEUE.md` 閱讀）。',
+      '- 務必遵循 `playbook` 中的語氣、報告格式與稱呼對照規則。',
+      '- 產出可直接對外使用的 `aiDraft`、3 個可選應對方案寫入 `aiOptions`，並更新簡短清晰的 `summary`。',
+      '- 完成後將該任務的 `status` 改為 `"review"`（待我拍板），並更新 `updatedAt`。',
+      '',
+      '### 3. 草擬或潤飾例會報告',
+      '- 當使用者要求整理週報或例會報告時，請依據 `tasks` 與 `playbook` 更新 `state.json` 的 `reportDraft`（`done`、`inProgress`、`blocked`、`nextWeek`）。',
+      '- 寫完後同步更新 `BOARD.md` 方便人眼瀏覽。',
+      '',
+      '## 安全與品質護欄',
+      '- **絕對不要刪除**使用者既有的任務或職場手冊規則，除非使用者明確指示。',
+      '- **絕對不要捏造**未出現在檔案或脈絡中的日期、金額、人名或承諾。',
+      '- **保持合法 UTF-8 JSON**：寫回 `state.json` 前請自我檢查 JSON 語法是否完整無尾逗號。',
+      '- 完成後請簡短條列回報：「新增幾張提案卡、完成幾筆 AI 任務草稿、移除了哪些 `inbox/` 檔案」。',
+      ''
+    ].join('\n');
+  }
+
+  function buildInboxReadme() {
+    return [
+      'MyCloudOffice 收件匣（inbox/）使用說明',
+      '====================================',
+      '',
+      '可將公司 Outlook / Teams 透過 Power Automate 匯出的檔案（.json / .eml / .txt / .md）放入此資料夾。',
+      '',
+      'Power Automate JSON 範例欄位：',
+      '{',
+      '  "source": "Outlook",',
+      '  "subject": "主旨",',
+      '  "from": "寄件者",',
+      '  "body": "信件重點內容",',
+      '  "receivedAt": "2026-12-26T10:00:00Z"',
+      '}',
+      '',
+      '回到 MyCloudOffice 網頁點選「同步資料夾」或交給公司 Claude Code 處理後，',
+      '已匯入的原始檔會自動歸檔到 inbox/processed/ 中。',
+      ''
+    ].join('\n');
+  }
+
+  /* ==================== Inbox File Parser ==================== */
+  function detectSource(filename, text, jsonSource) {
+    const allowed = ['LINE', 'Teams', 'Outlook', '口述', '共用資料夾'];
+    if (jsonSource) {
+      const normalized = String(jsonSource).trim();
+      const lower = normalized.toLowerCase();
+      if (allowed.includes(normalized)) return normalized;
+      if (lower.includes('team')) return 'Teams';
+      if (lower.includes('outlook') || lower.includes('mail') || lower.includes('email')) return 'Outlook';
+      if (lower.includes('line')) return 'LINE';
+      if (lower.includes('share') || lower.includes('folder') || lower.includes('資料夾')) return '共用資料夾';
+      if (lower.includes('voice') || lower.includes('口述')) return '口述';
+    }
+    const lowerName = String(filename || '').toLowerCase();
+    const lowerText = String(text || '').toLowerCase();
+    if (lowerName.endsWith('.eml')) return 'Outlook';
+    if (lowerName.includes('teams') || lowerText.includes('teams')) return 'Teams';
+    if (lowerName.includes('line') || lowerText.includes('line 轉傳') || lowerText.includes('line：')) return 'LINE';
+    if (lowerName.includes('share') || lowerName.includes('folder') || lowerName.includes('共用')) return '共用資料夾';
+    return 'Outlook';
+  }
+
+  function decodeMimeHeaderValue(val) {
+    const str = String(val || '').trim();
+    if (!str) return '';
+    return str.replace(/=\?([^?]+)\?([BQ])\?([^?]+)\?=/gi, (_, charset, encoding, data) => {
+      try {
+        const enc = encoding.toUpperCase();
+        if (enc === 'B') {
+          const bin = atob(data.replace(/\s+/g, ''));
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          return new TextDecoder(charset || 'utf-8').decode(bytes);
+        }
+        if (enc === 'Q') {
+          const q = data.replace(/_/g, ' ').replace(/=([0-9A-F]{2})/gi, (__, h) =>
+            String.fromCharCode(parseInt(h, 16))
+          );
+          const bytes = new Uint8Array(q.length);
+          for (let i = 0; i < q.length; i++) bytes[i] = q.charCodeAt(i);
+          return new TextDecoder(charset || 'utf-8').decode(bytes);
+        }
+      } catch (err) {
+        return data;
+      }
+      return data;
+    });
+  }
+
+  function parseInboxFileContent(filename, rawText) {
+    const name = String(filename || '');
+    const lower = name.toLowerCase();
+    const content = String(rawText || '').trim();
+
+    if (lower.endsWith('.json')) {
+      try {
+        const obj = JSON.parse(content);
+        if (obj && typeof obj === 'object') {
+          const subject = String(obj.subject || obj.title || '').trim();
+          const from = String(obj.from || obj.sender || '').trim();
+          const body = String(obj.body || obj.text || obj.content || '').trim();
+          const receivedAt = String(obj.receivedAt || obj.date || '').trim();
+          const source = detectSource(name, subject + ' ' + body, obj.source);
+          const parts = [];
+          if (subject) parts.push('主旨：' + subject);
+          if (from) parts.push('來源窗口：' + from);
+          if (receivedAt) parts.push('時間：' + receivedAt);
+          if (body) parts.push(body);
+          return {
+            source,
+            subject,
+            from,
+            text: parts.join('\n').trim() || content
+          };
+        }
+      } catch (err) {
+        // Fall through to plain text parsing
+      }
+    }
+
+    if (lower.endsWith('.eml')) {
+      const sepMatch = content.match(/\r?\n\r?\n/);
+      const headerPart = sepMatch ? content.slice(0, sepMatch.index) : content;
+      const bodyPart = sepMatch ? content.slice(sepMatch.index + sepMatch[0].length) : '';
+      const unfolded = headerPart.replace(/\r?\n[ \t]+/g, ' ');
+      const subjMatch = unfolded.match(/^Subject:\s*(.+)$/im);
+      const fromMatch = unfolded.match(/^From:\s*(.+)$/im);
+      const subject = subjMatch ? decodeMimeHeaderValue(subjMatch[1]) : '';
+      const from = fromMatch ? decodeMimeHeaderValue(fromMatch[1]) : '';
+      const cleanBody = bodyPart
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\r?\n{3,}/g, '\n\n')
+        .replace(/[ \t]{2,}/g, ' ')
+        .trim()
+        .slice(0, 1200);
+      const parts = [];
+      if (subject) parts.push('主旨：' + subject);
+      if (from) parts.push('寄件者：' + from);
+      if (cleanBody) parts.push(cleanBody);
+      return {
+        source: detectSource(name, subject + ' ' + cleanBody, 'Outlook'),
+        subject,
+        from,
+        text: parts.join('\n').trim() || content.slice(0, 1200)
+      };
+    }
+
+    const firstLine = content.split(/\r?\n/).find((l) => l.trim()) || '';
+    const subject = firstLine.replace(/^#+\s*/, '').slice(0, 60);
+    return {
+      source: detectSource(name, content, ''),
+      subject,
+      from: '',
+      text: content.slice(0, 2000)
+    };
+  }
+
+  /* ==================== Workspace Directory Setup ==================== */
+  async function ensureWorkspaceStructure(directory) {
+    const inboxDir = await directory.getDirectoryHandle(INBOX_DIR, { create: true });
+    await inboxDir.getDirectoryHandle(PROCESSED_DIR, { create: true });
+
+    const claudeFile = await getFileIfExists(directory, CLAUDE_FILE);
+    if (!claudeFile) {
+      await writeTextFile(directory, CLAUDE_FILE, buildClaudeInstructionsMd());
+    }
+
+    let hasAnyInboxFile = false;
+    for await (const entry of inboxDir.values()) {
+      if (entry.kind === 'file' && !entry.name.startsWith('.')) {
+        hasAnyInboxFile = true;
+        break;
+      }
+    }
+    if (!hasAnyInboxFile) {
+      await writeTextFile(inboxDir, INBOX_README, buildInboxReadme());
+    }
+  }
+
+  function isProcessableInboxEntry(entry) {
+    if (!entry || entry.kind !== 'file') return false;
+    const name = entry.name;
+    if (name.startsWith('.') || name.toUpperCase() === INBOX_README.toUpperCase()) return false;
+    const lower = name.toLowerCase();
+    return SUPPORTED_EXT.some((ext) => lower.endsWith(ext));
+  }
+
+  async function writeCompanionFilesAndState(state) {
+    const S = window.MCO.Storage;
+    const sanitized = sanitizeStateForDisk(state);
+    const mtime = await writeTextFile(dirHandle, STATE_FILE, JSON.stringify(sanitized, null, 2));
+    await writeTextFile(dirHandle, BOARD_FILE, S.exportMarkdownSSOT(sanitized));
+    await writeTextFile(dirHandle, QUEUE_FILE, buildAIQueueMarkdown(sanitized));
+    lastLoadedMtime = mtime;
+    lastSyncAt = new Date().toISOString();
+    return sanitized;
+  }
+
+  /* ==================== Public Operations ==================== */
+  async function initSavedHandle() {
+    if (!isSupported()) {
+      permissionState = 'disconnected';
+      return getStatus();
+    }
+    const handle = await loadHandleFromDB();
+    if (!handle) {
+      dirHandle = null;
+      folderName = '';
+      permissionState = 'disconnected';
+      return getStatus();
+    }
+    dirHandle = handle;
+    folderName = handle.name || '已連結資料夾';
+    try {
+      const perm = await handle.queryPermission({ mode: 'readwrite' });
+      if (perm === 'granted') {
+        permissionState = 'connected';
+      } else if (perm === 'prompt') {
+        permissionState = 'needs_permission';
+      } else {
+        permissionState = 'disconnected';
+      }
+    } catch (err) {
+      permissionState = 'disconnected';
+    }
+    return getStatus();
+  }
+
+  async function connectFolder(currentState) {
+    if (!isSupported()) {
+      return {
+        ok: false,
+        reason: 'unsupported',
+        message: '此瀏覽器或網址模式不支援直連資料夾，請用 Chrome / Edge 透過 http://localhost 或 https:// 開啟。'
+      };
+    }
+
+    try {
+      const handle = await window.showDirectoryPicker({
+        id: 'mycloudoffice-workspace',
+        mode: 'readwrite'
+      });
+      dirHandle = handle;
+      folderName = handle.name || 'MyCloudOffice';
+      permissionState = 'connected';
+      await saveHandleToDB(handle);
+      await ensureWorkspaceStructure(handle);
+
+      const existing = await getFileIfExists(handle, STATE_FILE);
+      if (existing) {
+        const text = await existing.text();
+        const parsed = JSON.parse(text);
+        const merged = mergeDiskStateWithLocalSettings(parsed, currentState && currentState.settings);
+        lastLoadedMtime = existing.lastModified || Date.now();
+        lastSyncAt = new Date().toISOString();
+        return {
+          ok: true,
+          mode: 'loaded',
+          state: merged,
+          folderName
+        };
+      }
+
+      await writeCompanionFilesAndState(currentState);
+      return {
+        ok: true,
+        mode: 'initialized',
+        state: currentState,
+        folderName
+      };
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        return { ok: false, cancelled: true };
+      }
+      return {
+        ok: false,
+        message: (err && err.message) || '連結資料夾失敗'
+      };
+    }
+  }
+
+  async function reconnectSavedHandle(currentState, parseFn) {
+    if (!dirHandle) {
+      return connectFolder(currentState);
+    }
+    try {
+      const perm = await dirHandle.requestPermission({ mode: 'readwrite' });
+      if (perm !== 'granted') {
+        permissionState = 'needs_permission';
+        return { ok: false, message: '未取得資料夾讀寫權限' };
+      }
+      permissionState = 'connected';
+      await ensureWorkspaceStructure(dirHandle);
+      return await syncFromFolder(currentState, parseFn);
+    } catch (err) {
+      return { ok: false, message: (err && err.message) || '重新授權失敗' };
+    }
+  }
+
+  async function disconnectFolder() {
+    dirHandle = null;
+    folderName = '';
+    permissionState = 'disconnected';
+    lastLoadedMtime = 0;
+    lastSyncAt = '';
+    await clearHandleFromDB();
+    return getStatus();
+  }
+
+  async function writeStateToFolder(state, opts) {
+    if (!isConnected()) {
+      return { ok: false, reason: 'not_connected' };
+    }
+    const force = Boolean(opts && opts.force);
+    try {
+      if (!force && lastLoadedMtime > 0) {
+        const diskFile = await getFileIfExists(dirHandle, STATE_FILE);
+        if (diskFile && diskFile.lastModified > lastLoadedMtime) {
+          return { ok: false, conflict: true };
+        }
+      }
+      await writeCompanionFilesAndState(state);
+      return { ok: true, lastSyncAt };
+    } catch (err) {
+      return { ok: false, message: (err && err.message) || '寫入資料夾失敗' };
+    }
+  }
+
+  async function syncFromFolder(currentState, parseFn) {
+    if (!isConnected()) {
+      return { ok: false, reason: 'not_connected', message: '尚未連結資料夾' };
+    }
+    try {
+      await ensureWorkspaceStructure(dirHandle);
+      let nextState = currentState;
+      let stateReloaded = false;
+
+      const stateFile = await getFileIfExists(dirHandle, STATE_FILE);
+      if (stateFile) {
+        const text = await stateFile.text();
+        const diskObj = JSON.parse(text);
+        nextState = mergeDiskStateWithLocalSettings(diskObj, currentState && currentState.settings);
+        lastLoadedMtime = stateFile.lastModified || Date.now();
+        stateReloaded = true;
+      }
+
+      const inboxDir = await dirHandle.getDirectoryHandle(INBOX_DIR, { create: true });
+      const processedDir = await inboxDir.getDirectoryHandle(PROCESSED_DIR, { create: true });
+      const S = window.MCO.Storage;
+      const pendingFiles = [];
+      for await (const entry of inboxDir.values()) {
+        if (isProcessableInboxEntry(entry)) {
+          pendingFiles.push(entry);
+        }
+      }
+
+      let inboxImported = 0;
+      const newProposals = [];
+      for (const entry of pendingFiles) {
+        const file = await entry.getFile();
+        const raw = await file.text();
+        const parsedFile = parseInboxFileContent(entry.name, raw);
+
+        let proposalPayload = null;
+        if (typeof parseFn === 'function') {
+          proposalPayload = await parseFn({
+            filename: entry.name,
+            source: parsedFile.source,
+            subject: parsedFile.subject,
+            from: parsedFile.from,
+            text: parsedFile.text,
+            tasks: nextState.tasks,
+            playbook: nextState.playbook,
+            settings: nextState.settings
+          });
+        }
+        if (!proposalPayload) {
+          proposalPayload = {
+            actionType: 'create_task',
+            targetTaskId: '',
+            title: parsedFile.subject || entry.name.replace(/\.[^.]+$/, ''),
+            project: (nextState.tasks[0] && nextState.tasks[0].project) || '一般工作',
+            source: parsedFile.source,
+            priority: 'medium',
+            dueDate: S.offsetDate(3),
+            goal: '確認此收件訊息後續處理方式。',
+            context: parsedFile.from ? '來源窗口：' + parsedFile.from : '匯入自資料夾 inbox/' + entry.name,
+            summary: parsedFile.text.slice(0, 180),
+            blocker: '',
+            rawSource: '[' + parsedFile.source + ' · ' + entry.name + '] ' + parsedFile.text.slice(0, 600),
+            imageDataUrl: ''
+          };
+        }
+
+        newProposals.push(Object.assign({
+          id: S.genId('p'),
+          createdAt: new Date().toISOString()
+        }, proposalPayload));
+
+        // Archive to inbox/processed/ and remove from inbox/
+        const ts = new Date().toISOString().replace(/[:.]/g, '-');
+        const archiveName = ts + '_' + entry.name;
+        await writeTextFile(processedDir, archiveName, raw);
+        await inboxDir.removeEntry(entry.name);
+        inboxImported += 1;
+      }
+
+      if (inboxImported > 0) {
+        nextState.proposals = newProposals.concat(nextState.proposals || []);
+        await writeCompanionFilesAndState(nextState);
+      } else if (!stateFile) {
+        await writeCompanionFilesAndState(nextState);
+      } else {
+        lastSyncAt = new Date().toISOString();
+      }
+
+      return {
+        ok: true,
+        state: nextState,
+        inboxImported,
+        stateReloaded,
+        folderName,
+        lastSyncAt
+      };
+    } catch (err) {
+      return { ok: false, message: (err && err.message) || '同步資料夾失敗' };
+    }
+  }
+
+  async function checkExternalChanges() {
+    if (!isConnected()) {
+      return { stateChanged: false, inboxCount: 0 };
+    }
+    try {
+      let stateChanged = false;
+      const stateFile = await getFileIfExists(dirHandle, STATE_FILE);
+      if (stateFile && lastLoadedMtime > 0 && stateFile.lastModified > lastLoadedMtime) {
+        stateChanged = true;
+      }
+
+      let inboxCount = 0;
+      const inboxDir = await dirHandle.getDirectoryHandle(INBOX_DIR, { create: true });
+      for await (const entry of inboxDir.values()) {
+        if (isProcessableInboxEntry(entry)) inboxCount += 1;
+      }
+      return { stateChanged, inboxCount };
+    } catch (err) {
+      return { stateChanged: false, inboxCount: 0 };
+    }
+  }
+
+  window.MCO.FolderSync = {
+    isSupported,
+    isConnected,
+    getStatus,
+    getClaudePrompt,
+    buildAIQueueMarkdown,
+    buildClaudeInstructionsMd,
+    parseInboxFileContent,
+    initSavedHandle,
+    connectFolder,
+    reconnectSavedHandle,
+    disconnectFolder,
+    writeStateToFolder,
+    syncFromFolder,
+    checkExternalChanges
+  };
+})();

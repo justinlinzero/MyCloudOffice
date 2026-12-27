@@ -1,0 +1,2027 @@
+(function () {
+  const S = window.MCO.Storage;
+  const AI = window.MCO.AI;
+  const FS = window.MCO.FolderSync;
+
+  let state = S.loadState();
+  let activeTab = 'today';
+  let activeSource = 'LINE';
+  let boardProjectFilter = 'all';
+  let boardSearch = '';
+  let mobileStatusFilter = 'todo';
+  let pendingInboxImage = '';
+  let draggingTaskId = '';
+  let settleTaskId = '';
+  let teleprompterFontRem = 1.6;
+  let recognition = null;
+  let isRecording = false;
+  let overlayStack = [];
+  let isHandlingPop = false;
+  let processingTaskIds = new Set();
+  let folderHasUpdates = false;
+  let folderSaveTimer = null;
+  let isSyncingFolder = false;
+
+  const HELP_CONTENT = {
+    briefing: {
+      title: '每日簡報',
+      items: [
+        '每天早上開啟 App，自動盤點逾期、今日到期與等待超過 3 天的項目。',
+        '有新訊息或任務更新後，按「更新簡報」即可重新產生 30 秒重點。'
+      ]
+    },
+    inbox: {
+      title: '萬用投遞箱',
+      items: [
+        '先點選來源標籤（LINE / Teams / Outlook / 口述 / 共用資料夾）。',
+        '支援直接貼上對話文字、按 Ctrl+V 貼上截圖，或按「語音輸入」直接口述現況。',
+        '按下「AI 整理」後不會直接改動看板，而是先產生提案卡等你確認。'
+      ]
+    },
+    proposals: {
+      title: '待確認提案',
+      items: [
+        '落實「AI 提案、人一秒拍板」，避免 AI 誤改你的正式任務清單。',
+        '按「核准」直接寫入看板；按「微調」先改標題或日期；按「略過」直接移除。'
+      ]
+    },
+    board: {
+      title: '人機接力看板',
+      items: [
+        '採 5 欄狀態驅動：待處理 → 交給 AI → 待我拍板 → 等對方回覆 → 已完成。',
+        '把任務拖進「交給 AI」或點擊按鈕，AI 會自動整理草稿與 3 個應對方案並移至「待我拍板」。',
+        '在「等對方回覆」會自動計算等待天數，超過 3 天可一鍵「草擬催辦」。'
+      ]
+    },
+    report: {
+      title: '例會報告共編',
+      items: [
+        '選好時間範圍與專案，按「產生報告」自動彙整四段式例會草稿。',
+        '四個欄位都可以直接打字修改，也能點「濃縮重點 / 改得委婉 / 補上日期」快速潤飾。',
+        '開會時可按「提詞模式」放大全螢幕照著報，或按「複製給 AI」貼給外部 AI 延伸製作簡報。'
+      ]
+    },
+    playbook: {
+      title: 'AI 職場手冊',
+      items: [
+        '用白話文寫下你的報告格式、語氣偏好與內部簡稱對照。',
+        'AI 每次整理訊息、寫草稿或生週報都會自動遵循這份手冊，越用越懂你。'
+      ]
+    },
+    engine: {
+      title: 'AI 引擎說明',
+      items: [
+        '預設為「內建試玩模式」，免設定金鑰就能完整體驗所有流程。',
+        '填入自己的 Gemini API Key 並儲存，即可升級為即時雲端 AI，且支援截圖多模態辨識。',
+        '切換為「公司 Claude Code」派工模式後，按「交給 AI」只會把任務寫入 AI_QUEUE.md 並複製指令，完全不呼叫外部 API。',
+        'API Key 僅儲存在你自己的瀏覽器本機中，不會寫入 OneDrive 資料夾或上傳給第三方。'
+      ]
+    },
+    folderSync: {
+      title: '資料夾同步說明',
+      items: [
+        '用 Edge 或 Chrome 直接連結公司本機已同步的 OneDrive 資料夾，免 IT 授權、不經任何外部伺服器，所有任務資料只留在你的公司環境裡。',
+        '系統會自動建立 state.json、BOARD.md、AI_QUEUE.md、CLAUDE.md 與 inbox/ 收件匣。API Key 絕對不會寫入資料夾。',
+        '可搭配微軟 Power Automate 將標記的 Outlook 信件或 Teams 訊息自動存進 inbox/，回到網頁按「同步收件匣」就會轉成待確認提案卡。',
+        '在公司版 Claude Code 打開該資料夾後，它會自動讀懂 CLAUDE.md，幫你處理 inbox/ 與 AI_QUEUE.md 並寫回看板。'
+      ]
+    },
+    sop: {
+      title: '新手 SOP',
+      isSop: true
+    }
+  };
+
+  /* ==================== Utilities ==================== */
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function esc(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function showToast(msg, type) {
+    const container = $('toast-container');
+    if (!container) return;
+    const el = document.createElement('div');
+    el.className = 'toast' + (type ? ' ' + type : '');
+    el.textContent = msg;
+    container.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transition = 'opacity 0.2s';
+      setTimeout(() => el.remove(), 220);
+    }, 2800);
+  }
+
+  function copyToClipboard(text, successMsg) {
+    const value = String(text || '');
+    if (!value) {
+      showToast('目前沒有可複製的內容', 'error');
+      return;
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(value).then(
+        () => showToast(successMsg || '已複製到剪貼簿', 'success'),
+        () => fallbackCopy(value, successMsg)
+      );
+    } else {
+      fallbackCopy(value, successMsg);
+    }
+  }
+
+  function fallbackCopy(text, successMsg) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+      showToast(successMsg || '已複製到剪貼簿', 'success');
+    } catch (err) {
+      showToast('複製失敗，請手動選取文字', 'error');
+    }
+    ta.remove();
+  }
+
+  function downloadFile(filename, content, mimeType) {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 500);
+  }
+
+  function compressImageFile(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const maxW = 1000;
+          const scale = img.width > maxW ? maxW / img.width : 1;
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+          try {
+            resolve(canvas.toDataURL('image/jpeg', 0.78));
+          } catch (err) {
+            resolve(String(reader.result));
+          }
+        };
+        img.onerror = () => reject(new Error('圖片讀取失敗'));
+        img.src = String(reader.result);
+      };
+      reader.onerror = () => reject(new Error('檔案讀取失敗'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function persist() {
+    const ok = S.saveState(state);
+    if (!ok) {
+      showToast('本機空間已滿，建議先匯出備份或減少截圖附件', 'error');
+    }
+    if (FS && FS.isConnected()) {
+      clearTimeout(folderSaveTimer);
+      folderSaveTimer = setTimeout(async () => {
+        const res = await FS.writeStateToFolder(state);
+        if (res && res.conflict) {
+          folderHasUpdates = true;
+          updateFolderSyncUI();
+          showToast('資料夾已有外部更新，請先點「同步資料夾」', 'error');
+        } else if (res && res.ok) {
+          updateFolderSyncUI();
+        }
+      }, 250);
+    }
+  }
+
+  function isClaudeMode() {
+    return Boolean(state.settings && state.settings.aiMode === 'claude_code');
+  }
+
+  function formatSyncTime(iso) {
+    if (!iso) return '';
+    try {
+      const d = new Date(iso);
+      return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    } catch (err) {
+      return '';
+    }
+  }
+
+  function updateFolderSyncUI() {
+    if (!FS) return;
+    const st = FS.getStatus();
+    const pill = $('folder-status-btn');
+    const inboxBtn = $('inbox-sync-folder-btn');
+    const tag = $('folder-settings-tag');
+    const meta = $('folder-settings-meta');
+    const connectBtn = $('folder-connect-btn');
+    const syncBtn = $('folder-sync-btn');
+    const copyBtn = $('folder-copy-claude-btn');
+    const disconnectBtn = $('folder-disconnect-btn');
+
+    if (pill) {
+      pill.classList.remove('connected', 'needs-auth', 'has-updates');
+      if (st.permissionState === 'connected') {
+        if (folderHasUpdates) {
+          pill.classList.add('has-updates');
+          pill.textContent = '有新更新';
+        } else {
+          pill.classList.add('connected');
+          pill.textContent = st.folderName ? '同步中' : '已連結';
+        }
+        pill.title = '已連結：' + (st.folderName || '') + '（點擊同步）';
+      } else if (st.permissionState === 'needs_permission') {
+        pill.classList.add('needs-auth');
+        pill.textContent = '重連權限';
+        pill.title = '點擊重新授權資料夾：' + (st.folderName || '');
+      } else {
+        pill.textContent = '連結資料夾';
+        pill.title = st.supported ? '連結公司 OneDrive 本機資料夾' : '請用 Edge / Chrome 透過 https 或 localhost 開啟';
+      }
+    }
+
+    if (inboxBtn) {
+      inboxBtn.hidden = st.permissionState !== 'connected';
+    }
+
+    if (tag) {
+      tag.classList.remove('live', 'warn');
+      if (st.permissionState === 'connected') {
+        tag.textContent = folderHasUpdates ? '待同步' : '已連結';
+        tag.classList.add(folderHasUpdates ? 'warn' : 'live');
+      } else if (st.permissionState === 'needs_permission') {
+        tag.textContent = '待重新授權';
+        tag.classList.add('warn');
+      } else {
+        tag.textContent = st.supported ? '未連結' : '不支援';
+      }
+    }
+
+    if (meta) {
+      if (!st.supported) {
+        meta.textContent = '目前瀏覽器或網址協定不支援直連資料夾，請改用 Chrome / Edge 透過 https:// 或 http://localhost 開啟。';
+      } else if (st.permissionState === 'connected') {
+        const timeStr = st.lastSyncAt ? '｜上次同步 ' + formatSyncTime(st.lastSyncAt) : '';
+        meta.textContent = '已連結資料夾「' + st.folderName + '」' + timeStr + (folderHasUpdates ? '（偵測到外部更新，請點同步）' : '');
+      } else if (st.permissionState === 'needs_permission') {
+        meta.textContent = '已記住資料夾「' + st.folderName + '」，請點「重新授權」恢復雙向同步。';
+      } else {
+        meta.textContent = '將資料存在公司 OneDrive 本機資料夾，與 Claude Code 共用（API Key 絕不寫入資料夾）。';
+      }
+    }
+
+    if (connectBtn) {
+      if (st.permissionState === 'connected') {
+        connectBtn.textContent = '更換資料夾';
+      } else if (st.permissionState === 'needs_permission') {
+        connectBtn.textContent = '重新授權';
+      } else {
+        connectBtn.textContent = '連結資料夾';
+      }
+    }
+    if (syncBtn) syncBtn.hidden = st.permissionState !== 'connected';
+    if (copyBtn) copyBtn.hidden = st.permissionState !== 'connected';
+    if (disconnectBtn) disconnectBtn.hidden = st.permissionState === 'disconnected';
+  }
+
+  /* ==================== Navigation & History Back Stack ==================== */
+  function pushHistoryMarker(marker) {
+    try {
+      history.pushState(marker, '');
+    } catch (err) {
+      // Ignore in restricted file:// contexts
+    }
+  }
+
+  function syncTopTabUI() {
+    document.querySelectorAll('.nav-tab, .mobile-nav-tab').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.tab === activeTab);
+    });
+    document.querySelectorAll('.view').forEach((sec) => {
+      sec.classList.toggle('active', sec.id === 'view-' + activeTab);
+    });
+  }
+
+  function switchTab(tab, opts) {
+    const options = opts || {};
+    if (!['today', 'board', 'report', 'settings'].includes(tab)) tab = 'today';
+    const changed = tab !== activeTab;
+    activeTab = tab;
+    syncTopTabUI();
+
+    if (tab === 'today') renderToday();
+    if (tab === 'board') renderBoard();
+    if (tab === 'report') renderReport();
+    if (tab === 'settings') renderSettings();
+
+    if (changed && !options.fromPop) {
+      pushHistoryMarker({ type: 'tab', tab });
+    }
+    if (!options.keepScroll) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }
+
+  function openOverlay(id) {
+    const el = $(id);
+    if (!el) return;
+    el.hidden = false;
+    if (!overlayStack.includes(id)) {
+      overlayStack.push(id);
+      if (!isHandlingPop) {
+        pushHistoryMarker({ type: 'overlay', id });
+      }
+    }
+  }
+
+  function closeOverlay(id, opts) {
+    const options = opts || {};
+    const el = $(id);
+    if (!el || el.hidden) return;
+    el.hidden = true;
+    const idx = overlayStack.lastIndexOf(id);
+    if (idx !== -1) overlayStack.splice(idx, 1);
+
+    if (!options.fromPop && !options.skipHistoryBack) {
+      try {
+        if (history.state && history.state.type === 'overlay' && history.state.id === id) {
+          isHandlingPop = true;
+          history.back();
+          setTimeout(() => { isHandlingPop = false; }, 60);
+        }
+      } catch (err) {
+        isHandlingPop = false;
+      }
+    }
+  }
+
+  function handlePopState(event) {
+    isHandlingPop = true;
+    // Priority: Lightbox -> top modal/teleprompter -> previous tab -> today
+    if (overlayStack.length > 0) {
+      const topId = overlayStack[overlayStack.length - 1];
+      closeOverlay(topId, { fromPop: true });
+      isHandlingPop = false;
+      return;
+    }
+    const targetTab = (event.state && event.state.type === 'tab' && event.state.tab)
+      ? event.state.tab
+      : 'today';
+    switchTab(targetTab, { fromPop: true, keepScroll: false });
+    isHandlingPop = false;
+  }
+
+  /* ==================== Badges & Engine Status ==================== */
+  function updateGlobalBadges() {
+    const proposalCount = (state.proposals || []).length;
+    const reviewCount = (state.tasks || []).filter((t) => t.status === 'review').length;
+
+    ['badge-today-desktop', 'badge-today-mobile'].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.hidden = proposalCount === 0;
+      el.textContent = String(proposalCount);
+    });
+
+    ['badge-board-desktop', 'badge-board-mobile'].forEach((id) => {
+      const el = $(id);
+      if (!el) return;
+      el.hidden = reviewCount === 0;
+      el.textContent = String(reviewCount);
+    });
+
+    const claudeMode = isClaudeMode();
+    const live = AI.hasLiveKey(state.settings);
+    const pill = $('engine-status-pill');
+    if (pill) {
+      pill.classList.remove('live', 'claude');
+      if (claudeMode) {
+        pill.textContent = 'Claude 協作';
+        pill.classList.add('claude');
+      } else if (live) {
+        pill.textContent = 'Gemini AI';
+        pill.classList.add('live');
+      } else {
+        pill.textContent = '試玩模式';
+      }
+    }
+    const tag = $('settings-engine-tag');
+    if (tag) {
+      tag.classList.remove('live', 'claude');
+      if (claudeMode) {
+        tag.textContent = 'Claude 協作';
+        tag.classList.add('claude');
+      } else if (live) {
+        tag.textContent = 'Gemini 雲端';
+        tag.classList.add('live');
+      } else {
+        tag.textContent = '內建試玩';
+      }
+    }
+    updateFolderSyncUI();
+  }
+
+  function updateProjectDatalist() {
+    const dl = $('project-datalist');
+    if (!dl) return;
+    dl.innerHTML = S.getProjects(state)
+      .map((p) => '<option value="' + esc(p) + '"></option>')
+      .join('');
+  }
+
+  /* ==================== Render: Today View ==================== */
+  function renderBriefing() {
+    const info = AI.generateMorningBriefing(state);
+    const body = $('briefing-content');
+    if (!body) return;
+    body.innerHTML =
+      '<div class="briefing-metrics">' +
+        '<div class="metric-box">' +
+          '<div class="metric-num ' + (info.dueCount > 0 ? 'rose' : 'blue') + '">' + info.dueCount + '</div>' +
+          '<div class="metric-label">今日 / 逾期</div>' +
+        '</div>' +
+        '<div class="metric-box">' +
+          '<div class="metric-num amber">' + info.reviewCount + '</div>' +
+          '<div class="metric-label">待我拍板</div>' +
+        '</div>' +
+        '<div class="metric-box">' +
+          '<div class="metric-num ' + (info.waitingLongCount > 0 ? 'rose' : '') + '">' + info.waitingLongCount + '</div>' +
+          '<div class="metric-label">等超 3 天</div>' +
+        '</div>' +
+      '</div>' +
+      '<p class="briefing-summary">' + esc(info.summary) + '</p>' +
+      '<ul class="briefing-list">' +
+        info.highlights.map((h) => '<li>' + esc(h) + '</li>').join('') +
+      '</ul>';
+  }
+
+  function renderProposals() {
+    const list = $('proposals-list');
+    const countEl = $('proposals-count');
+    const proposals = state.proposals || [];
+    if (countEl) countEl.textContent = String(proposals.length);
+    if (!list) return;
+
+    if (proposals.length === 0) {
+      list.innerHTML = '<div class="empty-state">目前沒有待確認提案，把工作訊息貼進上方「萬用投遞箱」試試！</div>';
+      return;
+    }
+
+    list.innerHTML = proposals.map((p) => {
+      const actionBadge = p.actionType === 'update_task'
+        ? '<span class="tag tag-violet">更新進度</span>'
+        : '<span class="tag tag-blue">新增任務</span>';
+      const prioTag = p.priority === 'high' ? '<span class="tag tag-rose">高優先</span>' : '';
+      const imgHtml = p.imageDataUrl
+        ? '<img src="' + esc(p.imageDataUrl) + '" alt="截圖附件" class="proposal-thumb" data-lightbox-src="' + esc(p.imageDataUrl) + '">'
+        : '';
+
+      return (
+        '<article class="proposal-card" data-proposal-id="' + esc(p.id) + '">' +
+          '<div class="proposal-meta">' +
+            actionBadge +
+            '<span class="tag tag-slate">' + esc(p.source || 'LINE') + '</span>' +
+            '<span class="tag tag-teal">' + esc(p.project || '未分類') + '</span>' +
+            prioTag +
+          '</div>' +
+          '<h3 class="proposal-title">' + esc(p.title) + '</h3>' +
+          '<p class="proposal-summary">' + esc(p.summary) + '</p>' +
+          (p.dueDate ? '<div class="field-note">建議到期：' + esc(p.dueDate) + '</div>' : '') +
+          imgHtml +
+          '<div class="proposal-actions">' +
+            '<button type="button" class="btn btn-primary btn-sm" data-proposal-approve="' + esc(p.id) + '">核准</button>' +
+            '<button type="button" class="btn btn-secondary btn-sm" data-proposal-edit="' + esc(p.id) + '">微調</button>' +
+            '<button type="button" class="btn btn-ghost btn-sm" data-proposal-skip="' + esc(p.id) + '">略過</button>' +
+          '</div>' +
+        '</article>'
+      );
+    }).join('');
+  }
+
+  function renderTodayFocus() {
+    const list = $('today-focus-list');
+    const countEl = $('focus-count');
+    if (!list) return;
+
+    const today = S.todayStr();
+    const focus = (state.tasks || []).filter((t) => {
+      if (t.status === 'done') return false;
+      if (t.status === 'review') return true;
+      if (t.dueDate && t.dueDate <= today) return true;
+      if (t.status === 'waiting' && S.daysSince(t.waitingSince) >= 3) return true;
+      return t.priority === 'high';
+    }).slice(0, 6);
+
+    if (countEl) countEl.textContent = String(focus.length);
+
+    if (focus.length === 0) {
+      list.innerHTML = '<div class="empty-state">今日暫無緊急焦點項目。</div>';
+      return;
+    }
+
+    list.innerHTML = focus.map((t) => {
+      const meta = S.STATUS_META[t.status] || S.STATUS_META.todo;
+      const waitDays = t.status === 'waiting' ? S.daysSince(t.waitingSince) : 0;
+      const dueNote = t.status === 'waiting' && waitDays > 0
+        ? '已等 ' + waitDays + ' 天'
+        : (t.dueDate ? (t.dueDate < today ? '逾期 ' + t.dueDate : '到期 ' + t.dueDate) : '未定日期');
+
+      return (
+        '<button type="button" class="focus-item" data-open-task="' + esc(t.id) + '">' +
+          '<div class="focus-item-top">' +
+            '<span class="tag ' + meta.tagClass + '">' + esc(meta.label) + '</span>' +
+            '<span class="field-note">' + esc(dueNote) + '</span>' +
+          '</div>' +
+          '<div class="focus-item-title">' + esc(t.title) + '</div>' +
+          '<div class="focus-item-sub">' + esc(t.project || '未分類') + ' · ' + esc(t.summary || t.goal || '') + '</div>' +
+        '</button>'
+      );
+    }).join('');
+  }
+
+  function renderToday() {
+    updateGlobalBadges();
+    renderBriefing();
+    renderProposals();
+    renderTodayFocus();
+  }
+
+  /* ==================== Render: Kanban Board ==================== */
+  function renderBoard() {
+    updateGlobalBadges();
+    updateProjectDatalist();
+
+    const projects = S.getProjects(state);
+    if (boardProjectFilter !== 'all' && !projects.includes(boardProjectFilter)) {
+      boardProjectFilter = 'all';
+    }
+
+    const filterRow = $('board-project-filters');
+    if (filterRow) {
+      const btns = ['<button type="button" class="pill ' + (boardProjectFilter === 'all' ? 'active' : '') + '" data-proj-filter="all">全部專案</button>'];
+      projects.forEach((p) => {
+        btns.push('<button type="button" class="pill ' + (boardProjectFilter === p ? 'active' : '') + '" data-proj-filter="' + esc(p) + '">' + esc(p) + '</button>');
+      });
+      filterRow.innerHTML = btns.join('');
+    }
+
+    const mobileStrip = $('mobile-status-strip');
+    if (mobileStrip) {
+      mobileStrip.innerHTML = S.STATUS_ORDER.map((sid) => {
+        const count = getFilteredTasks().filter((t) => t.status === sid).length;
+        return '<button type="button" class="pill ' + (mobileStatusFilter === sid ? 'active' : '') + '" data-mobile-status="' + sid + '">' +
+          esc(S.STATUS_META[sid].label) + ' (' + count + ')' +
+          '</button>';
+      }).join('');
+    }
+
+    const filtered = getFilteredTasks();
+    const today = S.todayStr();
+    const board = $('kanban-board');
+    if (!board) return;
+
+    board.innerHTML = S.STATUS_ORDER.map((statusId) => {
+      const meta = S.STATUS_META[statusId];
+      const colTasks = filtered.filter((t) => t.status === statusId);
+      const cardsHtml = colTasks.length === 0
+        ? '<div class="empty-state" style="padding:18px 12px;font-size:0.88rem;">拖曳任務至此</div>'
+        : colTasks.map((t) => renderTaskCard(t, today)).join('');
+
+      return (
+        '<div class="kanban-column ' + (mobileStatusFilter === statusId ? 'mobile-active' : '') + '" data-status="' + statusId + '">' +
+          '<div class="col-head">' +
+            '<div class="col-title-wrap">' +
+              '<span class="col-dot ' + meta.dot + '"></span>' +
+              '<h2 class="col-title">' + esc(meta.label) + '</h2>' +
+            '</div>' +
+            '<span class="col-count">' + colTasks.length + '</span>' +
+          '</div>' +
+          '<div class="col-cards">' + cardsHtml + '</div>' +
+        '</div>'
+      );
+    }).join('');
+
+    bindKanbanDragDrop();
+  }
+
+  function getFilteredTasks() {
+    const kw = boardSearch.trim().toLowerCase();
+    return (state.tasks || []).filter((t) => {
+      if (boardProjectFilter !== 'all' && t.project !== boardProjectFilter) return false;
+      if (kw) {
+        const blob = [
+          t.title,
+          t.project,
+          t.summary,
+          t.goal,
+          t.waitingOn,
+          (t.sources || []).join(' '),
+          t.rawSource
+        ].join(' ').toLowerCase();
+        if (!blob.includes(kw)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderTaskCard(t, today) {
+    const isRunningAI = processingTaskIds.has(t.id);
+    const isQueuedClaude = t.status === 'ai_working' && !isRunningAI;
+    const sourceTags = (t.sources || []).slice(0, 2).map((src) =>
+      '<span class="tag tag-slate">' + esc(src) + '</span>'
+    ).join('');
+
+    let waitBadge = '';
+    if (t.status === 'waiting') {
+      const days = S.daysSince(t.waitingSince);
+      waitBadge = '<span class="tag ' + (days >= 3 ? 'tag-rose' : 'tag-teal') + '">已等 ' + days + ' 天</span>';
+    }
+
+    let prioBadge = '';
+    if (t.priority === 'high' && t.status !== 'done') {
+      prioBadge = '<span class="tag tag-rose">高優先</span>';
+    }
+
+    let dueHtml = '<span class="task-due">' + esc(t.dueDate || '未定') + '</span>';
+    if (t.dueDate && t.dueDate < today && t.status !== 'done') {
+      dueHtml = '<span class="task-due overdue">逾期 ' + esc(t.dueDate) + '</span>';
+    } else if (t.status === 'done' && t.completedAt) {
+      dueHtml = '<span class="task-due">完成 ' + esc(t.completedAt) + '</span>';
+    }
+
+    let relayBtn = '';
+    if (t.status === 'todo') {
+      relayBtn = '<button type="button" class="relay-btn ai" data-relay-ai="' + esc(t.id) + '">交給 AI</button>';
+    } else if (isQueuedClaude) {
+      relayBtn = '<button type="button" class="relay-btn ai" data-copy-claude-cmd="1">複製指令</button>';
+    } else if (t.status === 'review') {
+      relayBtn = '<button type="button" class="relay-btn review" data-open-task="' + esc(t.id) + '">檢視拍板</button>';
+    } else if (t.status === 'waiting') {
+      relayBtn = '<button type="button" class="relay-btn wait" data-relay-followup="' + esc(t.id) + '">草擬催辦</button>';
+    }
+
+    let bodyHtml = '<p class="task-card-summary">' + esc(t.summary || t.goal || '點擊補充任務脈絡') + '</p>';
+    if (isRunningAI) {
+      bodyHtml = '<div class="ai-working-badge">AI 整理中…</div>';
+    } else if (isQueuedClaude) {
+      bodyHtml = '<div class="claude-queue-badge">待 Claude 處理</div>';
+    }
+
+    return (
+      '<article class="task-card ' + (isRunningAI ? 'card-ai-loading' : '') + '" draggable="true" data-task-id="' + esc(t.id) + '">' +
+        '<div class="task-card-tags">' +
+          '<span class="tag tag-blue">' + esc(t.project || '未分類') + '</span>' +
+          sourceTags +
+          prioBadge +
+          waitBadge +
+        '</div>' +
+        '<h3 class="task-card-title">' + esc(t.title) + '</h3>' +
+        bodyHtml +
+        '<div class="task-card-foot">' +
+          dueHtml +
+          relayBtn +
+        '</div>' +
+      '</article>'
+    );
+  }
+
+  function bindKanbanDragDrop() {
+    document.querySelectorAll('.task-card').forEach((card) => {
+      card.addEventListener('dragstart', (e) => {
+        draggingTaskId = card.dataset.taskId;
+        card.classList.add('dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', draggingTaskId);
+        }
+      });
+      card.addEventListener('dragend', () => {
+        card.classList.remove('dragging');
+        document.querySelectorAll('.kanban-column').forEach((c) => c.classList.remove('drag-over'));
+      });
+    });
+
+    document.querySelectorAll('.kanban-column').forEach((col) => {
+      col.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        col.classList.add('drag-over');
+      });
+      col.addEventListener('dragleave', (e) => {
+        if (!col.contains(e.relatedTarget)) {
+          col.classList.remove('drag-over');
+        }
+      });
+      col.addEventListener('drop', (e) => {
+        e.preventDefault();
+        col.classList.remove('drag-over');
+        const id = draggingTaskId || (e.dataTransfer ? e.dataTransfer.getData('text/plain') : '');
+        const newStatus = col.dataset.status;
+        if (id && newStatus) {
+          moveTaskStatus(id, newStatus);
+        }
+        draggingTaskId = '';
+      });
+    });
+  }
+
+  /* ==================== AI State-Driven Task Transitions ==================== */
+  function moveTaskStatus(taskId, newStatus) {
+    const task = state.tasks.find((t) => t.id === taskId);
+    if (!task) return;
+    if (task.status === newStatus && newStatus !== 'ai_working') return;
+
+    const prevStatus = task.status;
+    task.status = newStatus;
+    task.updatedAt = new Date().toISOString();
+
+    if (newStatus === 'waiting' && !task.waitingSince) {
+      task.waitingSince = S.todayStr();
+    }
+    if (newStatus === 'done') {
+      task.completedAt = S.todayStr();
+      persist();
+      renderBoard();
+      renderToday();
+      openSettleModal(task);
+      return;
+    }
+
+    if (newStatus === 'ai_working') {
+      persist();
+      renderBoard();
+      triggerAIForTask(task.id);
+      return;
+    }
+
+    if (prevStatus === 'done' && newStatus !== 'done') {
+      task.completedAt = '';
+    }
+    persist();
+    renderBoard();
+    renderToday();
+    showToast('已移至「' + S.STATUS_META[newStatus].label + '」');
+  }
+
+  async function triggerAIForTask(taskId, keepModalOpen) {
+    const task = state.tasks.find((t) => t.id === taskId);
+    if (!task) return;
+
+    if (isClaudeMode()) {
+      task.status = 'ai_working';
+      task.updatedAt = new Date().toISOString();
+      mobileStatusFilter = 'ai_working';
+      clearTimeout(folderSaveTimer);
+      S.saveState(state);
+
+      if (FS && FS.isConnected()) {
+        const res = await FS.writeStateToFolder(state);
+        if (res && res.conflict) {
+          folderHasUpdates = true;
+          updateFolderSyncUI();
+          showToast('資料夾已有外部更新，請先點「同步資料夾」', 'error');
+        } else {
+          updateFolderSyncUI();
+          copyToClipboard(FS.getClaudePrompt(), '已寫入 AI_QUEUE.md 並複製指令，請貼給 Claude Code');
+        }
+      } else {
+        copyToClipboard(S.buildTaskContextPack(task, state.playbook), '已移至「交給 AI」並複製脈絡包給 Claude Code');
+      }
+
+      renderBoard();
+      renderToday();
+      if (keepModalOpen && !$('task-modal').hidden && $('task-id').value === task.id) {
+        populateTaskModal(task);
+      }
+      return;
+    }
+
+    if (!keepModalOpen) {
+      task.status = 'ai_working';
+    }
+    processingTaskIds.add(task.id);
+    mobileStatusFilter = 'ai_working';
+    persist();
+    renderBoard();
+
+    const startTime = Date.now();
+    const result = await AI.processTaskForAI(task, state.playbook, state.settings);
+    const elapsed = Date.now() - startTime;
+    if (!AI.hasLiveKey(state.settings) && elapsed < 650) {
+      await new Promise((r) => setTimeout(r, 650 - elapsed));
+    }
+
+    processingTaskIds.delete(task.id);
+    task.aiDraft = result.aiDraft || task.aiDraft;
+    task.aiOptions = Array.isArray(result.aiOptions) ? result.aiOptions : [];
+    if (result.summary) task.summary = result.summary;
+    task.status = 'review';
+    task.updatedAt = new Date().toISOString();
+    mobileStatusFilter = 'review';
+
+    persist();
+    renderBoard();
+    renderToday();
+
+    if (result.fallbackReason) {
+      showToast('雲端 AI 暫時異常，已改用內建引擎完成草稿', 'error');
+    } else {
+      showToast('AI 已完成草稿，移至「待我拍板」', 'success');
+    }
+
+    if (keepModalOpen && !$('task-modal').hidden && $('task-id').value === task.id) {
+      populateTaskModal(task);
+    }
+  }
+
+  async function triggerFollowUp(taskId) {
+    const task = state.tasks.find((t) => t.id === taskId);
+    if (!task) return;
+    showToast('正在草擬催辦訊息...');
+    const res = await AI.generateFollowUpDraft(task, state.playbook, state.settings);
+    task.aiDraft = res.draft;
+    task.updatedAt = new Date().toISOString();
+    persist();
+    openTaskModal(task.id);
+    const panel = $('task-ai-panel');
+    if (panel) setTimeout(() => panel.scrollIntoView({ behavior: 'smooth', block: 'center' }), 120);
+    if (res.fallbackReason) {
+      showToast('已用內建模板產生催辦草稿', 'error');
+    } else {
+      showToast('催辦草稿已就緒', 'success');
+    }
+  }
+
+  /* ==================== Render: Report View ==================== */
+  async function renderReport() {
+    updateGlobalBadges();
+
+    const projSelect = $('report-project');
+    if (projSelect) {
+      const current = state.reportDraft.project || 'all';
+      const projects = S.getProjects(state);
+      projSelect.innerHTML =
+        '<option value="all">全部專案</option>' +
+        projects.map((p) => '<option value="' + esc(p) + '">' + esc(p) + '</option>').join('');
+      projSelect.value = projects.includes(current) ? current : 'all';
+    }
+
+    const rangeSelect = $('report-range');
+    if (rangeSelect) {
+      rangeSelect.value = state.reportDraft.range || 'week';
+    }
+
+    const hasDraft = Boolean(
+      state.reportDraft.done ||
+      state.reportDraft.inProgress ||
+      state.reportDraft.blocked ||
+      state.reportDraft.nextWeek
+    );
+    if (!hasDraft) {
+      const generated = await AI.generateMeetingReport(state, {
+        range: state.reportDraft.range || 'week',
+        project: state.reportDraft.project || 'all'
+      });
+      state.reportDraft.done = generated.done;
+      state.reportDraft.inProgress = generated.inProgress;
+      state.reportDraft.blocked = generated.blocked;
+      state.reportDraft.nextWeek = generated.nextWeek;
+      state.reportDraft.updatedAt = new Date().toISOString();
+      persist();
+    }
+
+    $('report-done').value = state.reportDraft.done || '';
+    $('report-inProgress').value = state.reportDraft.inProgress || '';
+    $('report-blocked').value = state.reportDraft.blocked || '';
+    $('report-nextWeek').value = state.reportDraft.nextWeek || '';
+  }
+
+  function getPlainReportText() {
+    const r = state.reportDraft;
+    return [
+      '【MyCloudOffice 例會報告】（' + S.todayStr() + '）',
+      '',
+      '■ 已完成成果',
+      r.done || '（尚無內容）',
+      '',
+      '■ 進行中進度',
+      r.inProgress || '（尚無內容）',
+      '',
+      '■ 卡關與待協調',
+      r.blocked || '（尚無內容）',
+      '',
+      '■ 下週工作計畫',
+      r.nextWeek || '（尚無內容）'
+    ].join('\n');
+  }
+
+  function renderTeleprompter() {
+    const r = state.reportDraft;
+    const content = $('teleprompter-content');
+    if (!content) return;
+    content.style.fontSize = teleprompterFontRem + 'rem';
+    content.innerHTML =
+      '<div class="tp-section"><h2>1. 已完成成果</h2><p>' + esc(r.done || '（尚無內容）') + '</p></div>' +
+      '<div class="tp-section"><h2>2. 進行中進度</h2><p>' + esc(r.inProgress || '（尚無內容）') + '</p></div>' +
+      '<div class="tp-section"><h2>3. 卡關與待協調</h2><p>' + esc(r.blocked || '（尚無內容）') + '</p></div>' +
+      '<div class="tp-section"><h2>4. 下週工作計畫</h2><p>' + esc(r.nextWeek || '（尚無內容）') + '</p></div>';
+  }
+
+  /* ==================== Render: Settings View ==================== */
+  function renderSettings() {
+    updateGlobalBadges();
+
+    const list = $('playbook-list');
+    if (list) {
+      const rules = state.playbook || [];
+      if (rules.length === 0) {
+        list.innerHTML = '<div class="empty-state">尚未設定規則，新增一條讓 AI 更懂你的風格！</div>';
+      } else {
+        list.innerHTML = rules.map((rule, idx) =>
+          '<div class="playbook-item">' +
+            '<div class="playbook-text">' + esc(rule) + '</div>' +
+            '<button type="button" class="btn btn-danger-ghost btn-sm" data-delete-rule="' + idx + '">刪除</button>' +
+          '</div>'
+        ).join('');
+      }
+    }
+
+    const modeSelect = $('ai-dispatch-mode');
+    if (modeSelect) modeSelect.value = state.settings.aiMode || 'auto';
+    $('gemini-api-key').value = state.settings.apiKey || '';
+    $('gemini-model').value = state.settings.model || 'gemini-2.5-flash';
+    updateFolderSyncUI();
+  }
+
+  /* ==================== Modals ==================== */
+  function populateTaskModal(task) {
+    $('task-modal-title').textContent = task.id ? '任務詳情' : '新增任務';
+    $('task-id').value = task.id || '';
+    $('task-title').value = task.title || '';
+    $('task-project').value = task.project || '';
+    $('task-status').value = task.status || 'todo';
+    $('task-priority').value = task.priority || 'medium';
+    $('task-due-date').value = task.dueDate || S.offsetDate(3);
+    $('task-waiting-on').value = task.waitingOn || '';
+    $('task-waiting-since').value = task.waitingSince || '';
+    $('task-goal').value = task.goal || '';
+    $('task-context').value = task.context || '';
+    $('task-summary').value = task.summary || '';
+    $('task-blocker').value = task.blocker || '';
+    $('task-raw-source').value = task.rawSource || '';
+    $('task-ai-draft').value = task.aiDraft || '';
+
+    const imgSec = $('task-image-section');
+    const imgEl = $('task-image-thumb');
+    if (task.imageDataUrl) {
+      imgSec.hidden = false;
+      imgEl.src = task.imageDataUrl;
+    } else {
+      imgSec.hidden = true;
+      imgEl.src = '';
+    }
+
+    const optWrap = $('task-ai-options');
+    const opts = Array.isArray(task.aiOptions) ? task.aiOptions : [];
+    optWrap.innerHTML = opts.map((opt) =>
+      '<button type="button" class="ai-option-btn" data-use-option="' + esc(opt) + '">' + esc(opt) + '</button>'
+    ).join('');
+
+    $('task-delete-btn').hidden = !task.id;
+    $('task-run-ai-btn').hidden = !task.id;
+  }
+
+  function openTaskModal(taskId) {
+    updateProjectDatalist();
+    if (!taskId) {
+      populateTaskModal({
+        id: '',
+        status: 'todo',
+        priority: 'medium',
+        dueDate: S.offsetDate(3),
+        project: boardProjectFilter !== 'all' ? boardProjectFilter : (S.getProjects(state)[0] || '一般工作')
+      });
+    } else {
+      const task = state.tasks.find((t) => t.id === taskId);
+      if (!task) return;
+      populateTaskModal(task);
+    }
+    openOverlay('task-modal');
+  }
+
+  function saveTaskFromModal() {
+    const id = $('task-id').value.trim();
+    const title = $('task-title').value.trim();
+    if (!title) {
+      showToast('請填寫任務標題', 'error');
+      $('task-title').focus();
+      return;
+    }
+
+    const newStatus = $('task-status').value;
+    const payload = {
+      title,
+      project: $('task-project').value.trim() || '一般工作',
+      status: newStatus,
+      priority: $('task-priority').value,
+      dueDate: $('task-due-date').value,
+      waitingOn: $('task-waiting-on').value.trim(),
+      waitingSince: $('task-waiting-since').value || (newStatus === 'waiting' ? S.todayStr() : ''),
+      goal: $('task-goal').value.trim(),
+      context: $('task-context').value.trim(),
+      summary: $('task-summary').value.trim(),
+      blocker: $('task-blocker').value.trim(),
+      rawSource: $('task-raw-source').value.trim(),
+      aiDraft: $('task-ai-draft').value.trim(),
+      updatedAt: new Date().toISOString()
+    };
+
+    let becameDoneTask = null;
+    let shouldTriggerAI = null;
+
+    if (id) {
+      const task = state.tasks.find((t) => t.id === id);
+      if (task) {
+        const wasDone = task.status === 'done';
+        const wasAI = task.status === 'ai_working';
+        Object.assign(task, payload);
+        if (newStatus === 'done' && !wasDone) {
+          task.completedAt = S.todayStr();
+          becameDoneTask = task;
+        }
+        if (newStatus !== 'done') task.completedAt = '';
+        if (newStatus === 'ai_working' && !wasAI) {
+          shouldTriggerAI = task.id;
+        }
+      }
+      showToast('已更新任務', 'success');
+    } else {
+      const newTask = Object.assign({
+        id: S.genId('t'),
+        sources: ['手動'],
+        imageDataUrl: '',
+        aiOptions: [],
+        createdAt: new Date().toISOString(),
+        completedAt: newStatus === 'done' ? S.todayStr() : ''
+      }, payload);
+      state.tasks.unshift(newTask);
+      if (newStatus === 'ai_working') shouldTriggerAI = newTask.id;
+      showToast('已新增任務', 'success');
+    }
+
+    persist();
+    closeOverlay('task-modal');
+    renderBoard();
+    renderToday();
+
+    if (becameDoneTask) {
+      setTimeout(() => openSettleModal(becameDoneTask), 120);
+    } else if (shouldTriggerAI) {
+      triggerAIForTask(shouldTriggerAI);
+    }
+  }
+
+  function openProposalEditModal(proposalId) {
+    const p = state.proposals.find((x) => x.id === proposalId);
+    if (!p) return;
+    updateProjectDatalist();
+    $('proposal-id').value = p.id;
+    $('proposal-title').value = p.title || '';
+    $('proposal-project').value = p.project || '';
+    $('proposal-due-date').value = p.dueDate || S.offsetDate(3);
+    $('proposal-summary').value = p.summary || '';
+    $('proposal-goal').value = p.goal || '';
+    openOverlay('proposal-modal');
+  }
+
+  function approveProposal(proposalId, overrides) {
+    const idx = state.proposals.findIndex((p) => p.id === proposalId);
+    if (idx === -1) return;
+    const p = Object.assign({}, state.proposals[idx], overrides || {});
+
+    if (p.actionType === 'update_task' && p.targetTaskId) {
+      const target = state.tasks.find((t) => t.id === p.targetTaskId);
+      if (target) {
+        target.summary = (target.summary ? target.summary + '\n' : '') + '【更新】' + (p.summary || p.title);
+        if (p.dueDate && (!target.dueDate || p.dueDate < target.dueDate)) {
+          target.dueDate = p.dueDate;
+        }
+        if (p.source && !(target.sources || []).includes(p.source)) {
+          target.sources = (target.sources || []).concat([p.source]);
+        }
+        if (p.rawSource) {
+          target.rawSource = (target.rawSource ? target.rawSource + '\n' : '') + p.rawSource;
+        }
+        if (p.imageDataUrl && !target.imageDataUrl) {
+          target.imageDataUrl = p.imageDataUrl;
+        }
+        target.updatedAt = new Date().toISOString();
+        state.proposals.splice(idx, 1);
+        persist();
+        renderToday();
+        showToast('已更新任務「' + target.title + '」', 'success');
+        return;
+      }
+    }
+
+    const newTask = {
+      id: S.genId('t'),
+      title: p.title || '新工作任務',
+      project: p.project || '一般工作',
+      status: 'todo',
+      priority: p.priority || 'medium',
+      dueDate: p.dueDate || S.offsetDate(3),
+      sources: [p.source || 'LINE'],
+      waitingOn: '',
+      waitingSince: '',
+      goal: p.goal || '',
+      context: p.context || '',
+      summary: p.summary || '',
+      blocker: p.blocker || '',
+      rawSource: p.rawSource || '',
+      imageDataUrl: p.imageDataUrl || '',
+      aiDraft: '',
+      aiOptions: [],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      completedAt: ''
+    };
+    state.tasks.unshift(newTask);
+    state.proposals.splice(idx, 1);
+    persist();
+    renderToday();
+    showToast('已核准加入看板「待處理」', 'success');
+  }
+
+  function openSettleModal(task) {
+    settleTaskId = task.id;
+    $('settle-task-label').textContent = '已完成「' + task.title + '」。要留下一句經驗給未來的 AI 參考嗎？';
+    $('settle-lesson-input').value =
+      '處理「' + (task.project || '此類案件') + '」時，建議提早確認' + (task.blocker ? '「' + task.blocker + '」' : '關鍵規格與交付時程') + '。';
+    openOverlay('settle-modal');
+  }
+
+  function openHelpModal(key) {
+    const info = HELP_CONTENT[key] || HELP_CONTENT.sop;
+    $('help-modal-title').textContent = info.title;
+    const body = $('help-modal-body');
+
+    if (info.isSop) {
+      body.innerHTML =
+        '<div class="sop-step">' +
+          '<h3>步驟 1：丟進萬用投遞箱</h3>' +
+          '<p>把 LINE、Teams、Outlook 的零散訊息貼上、截圖，或按語音直接講，讓 AI 整理出提案卡，一秒按「核准」。</p>' +
+        '</div>' +
+        '<div class="sop-step">' +
+          '<h3>步驟 2：拖拉人機看板派工</h3>' +
+          '<p>把任務移到「交給 AI」，AI 會自動備妥草稿與 3 個方案，移到「待我拍板」等你確認。等別人回覆的項目會自動計算等待天數。</p>' +
+        '</div>' +
+        '<div class="sop-step">' +
+          '<h3>步驟 3：一鍵產出例會報告</h3>' +
+          '<p>開會前到「報告」分頁點「產生報告」，微調後按「提詞模式」照著報，或按「複製給 AI」延伸做簡報。</p>' +
+        '</div>';
+    } else {
+      body.innerHTML = '<ul class="help-list">' + info.items.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>';
+    }
+    openOverlay('help-modal');
+  }
+
+  function openLightbox(src) {
+    if (!src) return;
+    $('lightbox-img').src = src;
+    openOverlay('lightbox-overlay');
+  }
+
+  /* ==================== Voice Input ==================== */
+  function toggleVoiceInput() {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const btn = $('inbox-voice-btn');
+    const statusEl = $('voice-status');
+
+    if (!SpeechRec) {
+      showToast('此瀏覽器不支援語音辨識，建議使用 Chrome 或 Edge', 'error');
+      return;
+    }
+
+    if (isRecording && recognition) {
+      recognition.stop();
+      return;
+    }
+
+    recognition = new SpeechRec();
+    recognition.lang = 'zh-TW';
+    recognition.continuous = true;
+    recognition.interimResults = true;
+
+    const baseText = $('inbox-text').value;
+    let finalSegment = '';
+
+    recognition.onstart = () => {
+      isRecording = true;
+      btn.classList.add('btn-recording');
+      btn.textContent = '停止錄音';
+      statusEl.hidden = false;
+      statusEl.textContent = '正在聆聽中…（請直接口述工作進度）';
+      // Auto switch source to 口述
+      setInboxSource('口述');
+    };
+
+    recognition.onresult = (event) => {
+      let interim = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const transcript = event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          finalSegment += transcript;
+        } else {
+          interim += transcript;
+        }
+      }
+      const sep = baseText && !baseText.endsWith('\n') ? '\n' : '';
+      $('inbox-text').value = baseText + sep + finalSegment + interim;
+    };
+
+    recognition.onerror = (event) => {
+      showToast('語音辨識異常：' + (event.error || '請確認麥克風權限'), 'error');
+    };
+
+    recognition.onend = () => {
+      isRecording = false;
+      btn.classList.remove('btn-recording');
+      btn.textContent = '語音輸入';
+      statusEl.hidden = true;
+      statusEl.textContent = '';
+    };
+
+    try {
+      recognition.start();
+    } catch (err) {
+      isRecording = false;
+      showToast('無法啟動麥克風', 'error');
+    }
+  }
+
+  function setInboxSource(source) {
+    activeSource = source;
+    document.querySelectorAll('#inbox-source-pills .pill').forEach((p) => {
+      p.classList.toggle('active', p.dataset.source === source);
+    });
+  }
+
+  function setInboxImage(dataUrl) {
+    pendingInboxImage = dataUrl || '';
+    const strip = $('inbox-image-preview');
+    const img = $('inbox-preview-img');
+    if (pendingInboxImage) {
+      img.src = pendingInboxImage;
+      strip.hidden = false;
+    } else {
+      img.src = '';
+      strip.hidden = true;
+    }
+  }
+
+  /* ==================== Event Bindings ==================== */
+  function bindEvents() {
+    // Brand home always returns to Today
+    $('brand-home-btn').addEventListener('click', () => {
+      while (overlayStack.length > 0) {
+        closeOverlay(overlayStack[overlayStack.length - 1], { skipHistoryBack: true });
+      }
+      switchTab('today');
+    });
+
+    // Primary nav tabs (desktop & mobile)
+    document.querySelectorAll('.nav-tab, .mobile-nav-tab').forEach((btn) => {
+      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+
+    // SOP & Help buttons
+    $('open-sop-btn').addEventListener('click', () => openHelpModal('sop'));
+    document.addEventListener('click', (e) => {
+      const helpBtn = e.target.closest('[data-help]');
+      if (helpBtn) {
+        openHelpModal(helpBtn.dataset.help);
+        return;
+      }
+
+      const closeBtn = e.target.closest('[data-close-modal]');
+      if (closeBtn) {
+        closeOverlay(closeBtn.dataset.closeModal);
+        return;
+      }
+
+      const lbImg = e.target.closest('[data-lightbox-src]');
+      if (lbImg) {
+        openLightbox(lbImg.dataset.lightboxSrc);
+        return;
+      }
+
+      const approveBtn = e.target.closest('[data-proposal-approve]');
+      if (approveBtn) {
+        approveProposal(approveBtn.dataset.proposalApprove);
+        return;
+      }
+
+      const editPropBtn = e.target.closest('[data-proposal-edit]');
+      if (editPropBtn) {
+        openProposalEditModal(editPropBtn.dataset.proposalEdit);
+        return;
+      }
+
+      const skipPropBtn = e.target.closest('[data-proposal-skip]');
+      if (skipPropBtn) {
+        const id = skipPropBtn.dataset.proposalSkip;
+        state.proposals = state.proposals.filter((p) => p.id !== id);
+        persist();
+        renderToday();
+        showToast('已略過提案');
+        return;
+      }
+
+      const relayAIBtn = e.target.closest('[data-relay-ai]');
+      if (relayAIBtn) {
+        e.stopPropagation();
+        moveTaskStatus(relayAIBtn.dataset.relayAi, 'ai_working');
+        return;
+      }
+
+      const copyClaudeBtn = e.target.closest('[data-copy-claude-cmd]');
+      if (copyClaudeBtn) {
+        e.stopPropagation();
+        copyToClipboard(FS ? FS.getClaudePrompt() : '', '已複製指令，請貼給公司 Claude Code');
+        return;
+      }
+
+      const relayFollowBtn = e.target.closest('[data-relay-followup]');
+      if (relayFollowBtn) {
+        e.stopPropagation();
+        triggerFollowUp(relayFollowBtn.dataset.relayFollowup);
+        return;
+      }
+
+      const openTaskBtn = e.target.closest('[data-open-task]');
+      if (openTaskBtn) {
+        e.stopPropagation();
+        openTaskModal(openTaskBtn.dataset.openTask);
+        return;
+      }
+
+      const cardEl = e.target.closest('.task-card');
+      if (cardEl && !e.target.closest('button')) {
+        openTaskModal(cardEl.dataset.taskId);
+        return;
+      }
+
+      const projBtn = e.target.closest('[data-proj-filter]');
+      if (projBtn) {
+        boardProjectFilter = projBtn.dataset.projFilter;
+        renderBoard();
+        return;
+      }
+
+      const mobStatBtn = e.target.closest('[data-mobile-status]');
+      if (mobStatBtn) {
+        mobileStatusFilter = mobStatBtn.dataset.mobileStatus;
+        renderBoard();
+        return;
+      }
+
+      const delRuleBtn = e.target.closest('[data-delete-rule]');
+      if (delRuleBtn) {
+        const idx = Number(delRuleBtn.dataset.deleteRule);
+        state.playbook.splice(idx, 1);
+        persist();
+        renderSettings();
+        showToast('已刪除規則');
+        return;
+      }
+
+      const useOptBtn = e.target.closest('[data-use-option]');
+      if (useOptBtn) {
+        const draftEl = $('task-ai-draft');
+        const current = draftEl.value.trim();
+        const opt = useOptBtn.dataset.useOption;
+        draftEl.value = (current ? current + '\n\n' : '') + '【預計採用】' + opt;
+        showToast('已將方案加入草稿區', 'success');
+        return;
+      }
+
+      const refineBtn = e.target.closest('[data-refine-block]');
+      if (refineBtn) {
+        handleRefineReportBlock(refineBtn.dataset.refineBlock, refineBtn.dataset.refineAction, refineBtn);
+      }
+    });
+
+    // Backdrop click closes modal
+    document.querySelectorAll('.modal-backdrop').forEach((bd) => {
+      bd.addEventListener('click', (e) => {
+        if (e.target === bd) closeOverlay(bd.id);
+      });
+    });
+
+    // Lightbox close
+    $('lightbox-close-btn').addEventListener('click', () => closeOverlay('lightbox-overlay'));
+    $('lightbox-overlay').addEventListener('click', (e) => {
+      if (e.target === $('lightbox-overlay')) closeOverlay('lightbox-overlay');
+    });
+    $('inbox-preview-img').addEventListener('click', () => {
+      if (pendingInboxImage) openLightbox(pendingInboxImage);
+    });
+    $('task-image-thumb').addEventListener('click', () => {
+      const src = $('task-image-thumb').src;
+      if (src) openLightbox(src);
+    });
+
+    // Briefing refresh
+    $('refresh-briefing-btn').addEventListener('click', () => {
+      renderBriefing();
+      showToast('已更新每日簡報', 'success');
+    });
+
+    // Inbox controls
+    $('inbox-source-pills').addEventListener('click', (e) => {
+      const btn = e.target.closest('.pill');
+      if (btn) setInboxSource(btn.dataset.source);
+    });
+
+    $('inbox-image-btn').addEventListener('click', () => $('inbox-file-input').click());
+    $('inbox-file-input').addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        const compressed = await compressImageFile(file);
+        setInboxImage(compressed);
+        showToast('已附加截圖，點「AI 整理」即可建檔', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+      e.target.value = '';
+    });
+
+    $('inbox-remove-img-btn').addEventListener('click', () => setInboxImage(''));
+
+    // Ctrl+V screenshot paste in Inbox
+    $('inbox-dropzone').addEventListener('paste', async (e) => {
+      const items = e.clipboardData && e.clipboardData.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.type && item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            try {
+              const compressed = await compressImageFile(file);
+              setInboxImage(compressed);
+              showToast('已貼上截圖！', 'success');
+            } catch (err) {
+              showToast('貼上截圖失敗', 'error');
+            }
+          }
+          break;
+        }
+      }
+    });
+
+    // Drag-drop image file into Inbox
+    const dz = $('inbox-dropzone');
+    dz.addEventListener('dragover', (e) => {
+      if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+        e.preventDefault();
+        dz.classList.add('drag-over');
+      }
+    });
+    dz.addEventListener('dragleave', () => dz.classList.remove('drag-over'));
+    dz.addEventListener('drop', async (e) => {
+      dz.classList.remove('drag-over');
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file && file.type.startsWith('image/')) {
+        e.preventDefault();
+        try {
+          const compressed = await compressImageFile(file);
+          setInboxImage(compressed);
+          showToast('已放入截圖！', 'success');
+        } catch (err) {
+          showToast('讀取圖片失敗', 'error');
+        }
+      }
+    });
+
+    $('inbox-voice-btn').addEventListener('click', toggleVoiceInput);
+
+    $('inbox-parse-btn').addEventListener('click', async () => {
+      const text = $('inbox-text').value.trim();
+      if (!text && !pendingInboxImage) {
+        showToast('請先貼上訊息、截圖或口述內容', 'error');
+        $('inbox-text').focus();
+        return;
+      }
+      const btn = $('inbox-parse-btn');
+      btn.disabled = true;
+      btn.textContent = '整理中…';
+
+      const parsed = await AI.parseInboxInput({
+        text,
+        source: activeSource,
+        imageDataUrl: pendingInboxImage,
+        tasks: state.tasks,
+        playbook: state.playbook,
+        settings: state.settings
+      });
+
+      const proposal = Object.assign({
+        id: S.genId('p'),
+        createdAt: new Date().toISOString()
+      }, parsed);
+
+      state.proposals.unshift(proposal);
+      persist();
+      $('inbox-text').value = '';
+      setInboxImage('');
+      btn.disabled = false;
+      btn.textContent = 'AI 整理';
+      renderToday();
+
+      if (parsed.fallbackReason) {
+        showToast('雲端 AI 異常，已用內建引擎產生提案', 'error');
+      } else {
+        showToast('已產生 AI 提案卡，請在下方拍板！', 'success');
+      }
+    });
+
+    // Board controls
+    $('board-search').addEventListener('input', (e) => {
+      boardSearch = e.target.value;
+      renderBoard();
+    });
+    $('add-task-btn').addEventListener('click', () => openTaskModal(''));
+
+    // Task modal buttons
+    $('task-save-btn').addEventListener('click', saveTaskFromModal);
+    $('task-delete-btn').addEventListener('click', () => {
+      const id = $('task-id').value;
+      if (!id) return;
+      state.tasks = state.tasks.filter((t) => t.id !== id);
+      persist();
+      closeOverlay('task-modal');
+      renderBoard();
+      renderToday();
+      showToast('已刪除任務');
+    });
+    $('task-run-ai-btn').addEventListener('click', () => {
+      const id = $('task-id').value;
+      if (id) triggerAIForTask(id, true);
+    });
+    $('task-copy-draft-btn').addEventListener('click', () => {
+      copyToClipboard($('task-ai-draft').value, '已複製 AI 草稿');
+    });
+    $('task-copy-ai-btn').addEventListener('click', () => {
+      const id = $('task-id').value;
+      const task = state.tasks.find((t) => t.id === id) || {
+        title: $('task-title').value,
+        project: $('task-project').value,
+        status: $('task-status').value,
+        dueDate: $('task-due-date').value,
+        goal: $('task-goal').value,
+        context: $('task-context').value,
+        summary: $('task-summary').value,
+        blocker: $('task-blocker').value,
+        rawSource: $('task-raw-source').value,
+        aiDraft: $('task-ai-draft').value,
+        sources: []
+      };
+      copyToClipboard(S.buildTaskContextPack(task, state.playbook), '已複製完整脈絡包給 AI');
+    });
+
+    // Proposal edit modal approve
+    $('proposal-approve-edited-btn').addEventListener('click', () => {
+      const id = $('proposal-id').value;
+      const overrides = {
+        title: $('proposal-title').value.trim() || '新工作任務',
+        project: $('proposal-project').value.trim() || '一般工作',
+        dueDate: $('proposal-due-date').value,
+        summary: $('proposal-summary').value.trim(),
+        goal: $('proposal-goal').value.trim()
+      };
+      closeOverlay('proposal-modal');
+      approveProposal(id, overrides);
+    });
+
+    // Settle reflection modal
+    $('settle-save-btn').addEventListener('click', () => {
+      const lesson = $('settle-lesson-input').value.trim();
+      if (lesson) {
+        state.playbook.push(lesson);
+        persist();
+        showToast('已存進你的 AI 職場手冊', 'success');
+      }
+      settleTaskId = '';
+      closeOverlay('settle-modal');
+    });
+
+    // Report controls
+    ['done', 'inProgress', 'blocked', 'nextWeek'].forEach((key) => {
+      $('report-' + key).addEventListener('input', (e) => {
+        state.reportDraft[key] = e.target.value;
+        state.reportDraft.updatedAt = new Date().toISOString();
+        persist();
+      });
+    });
+
+    $('report-range').addEventListener('change', (e) => {
+      state.reportDraft.range = e.target.value;
+      persist();
+    });
+    $('report-project').addEventListener('change', (e) => {
+      state.reportDraft.project = e.target.value;
+      persist();
+    });
+
+    $('generate-report-btn').addEventListener('click', async () => {
+      const btn = $('generate-report-btn');
+      btn.disabled = true;
+      btn.textContent = '產生中…';
+      const generated = await AI.generateMeetingReport(state, {
+        range: $('report-range').value,
+        project: $('report-project').value
+      });
+      state.reportDraft.done = generated.done;
+      state.reportDraft.inProgress = generated.inProgress;
+      state.reportDraft.blocked = generated.blocked;
+      state.reportDraft.nextWeek = generated.nextWeek;
+      state.reportDraft.range = $('report-range').value;
+      state.reportDraft.project = $('report-project').value;
+      state.reportDraft.updatedAt = new Date().toISOString();
+      persist();
+      $('report-done').value = generated.done;
+      $('report-inProgress').value = generated.inProgress;
+      $('report-blocked').value = generated.blocked;
+      $('report-nextWeek').value = generated.nextWeek;
+      btn.disabled = false;
+      btn.textContent = '產生報告';
+      showToast(generated.fallbackReason ? '已改用內建引擎彙整報告' : '已彙整最新例會報告', generated.fallbackReason ? 'error' : 'success');
+    });
+
+    $('copy-report-text-btn').addEventListener('click', () => {
+      copyToClipboard(getPlainReportText(), '已複製純文字例會報告');
+    });
+
+    $('copy-report-ai-btn').addEventListener('click', () => {
+      copyToClipboard(
+        S.buildReportContextPack(state, $('report-project').value),
+        '已複製報告脈絡包，可直接貼給 AI'
+      );
+    });
+
+    $('open-teleprompter-btn').addEventListener('click', () => {
+      renderTeleprompter();
+      openOverlay('teleprompter-overlay');
+    });
+    $('tp-close-btn').addEventListener('click', () => closeOverlay('teleprompter-overlay'));
+    $('tp-smaller-btn').addEventListener('click', () => {
+      teleprompterFontRem = Math.max(1.1, +(teleprompterFontRem - 0.15).toFixed(2));
+      $('teleprompter-content').style.fontSize = teleprompterFontRem + 'rem';
+    });
+    $('tp-larger-btn').addEventListener('click', () => {
+      teleprompterFontRem = Math.min(2.6, +(teleprompterFontRem + 0.15).toFixed(2));
+      $('teleprompter-content').style.fontSize = teleprompterFontRem + 'rem';
+    });
+
+    // Settings: Playbook
+    $('playbook-add-btn').addEventListener('click', addPlaybookRule);
+    $('playbook-new-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') addPlaybookRule();
+    });
+
+    // Folder Sync controls
+    $('folder-status-btn').addEventListener('click', () => {
+      if (!FS) return;
+      const st = FS.getStatus();
+      if (st.permissionState === 'connected') {
+        handleSyncFolder(false);
+      } else if (st.permissionState === 'needs_permission') {
+        handleReconnectFolder();
+      } else {
+        handleConnectFolder();
+      }
+    });
+    $('folder-connect-btn').addEventListener('click', () => {
+      if (!FS) return;
+      const st = FS.getStatus();
+      if (st.permissionState === 'needs_permission') {
+        handleReconnectFolder();
+      } else {
+        handleConnectFolder();
+      }
+    });
+    $('folder-sync-btn').addEventListener('click', () => handleSyncFolder(false));
+    $('inbox-sync-folder-btn').addEventListener('click', () => handleSyncFolder(false));
+    $('folder-copy-claude-btn').addEventListener('click', () => {
+      if (!FS) return;
+      copyToClipboard(FS.getClaudePrompt(), '已複製指令，請貼給公司 Claude Code');
+    });
+    $('folder-disconnect-btn').addEventListener('click', async () => {
+      if (!FS) return;
+      clearTimeout(folderSaveTimer);
+      await FS.disconnectFolder();
+      folderHasUpdates = false;
+      updateFolderSyncUI();
+      showToast('已中斷資料夾連結（OneDrive 檔案仍完整保留）');
+    });
+
+    // Settings: AI Engine
+    $('ai-dispatch-mode').addEventListener('change', (e) => {
+      state.settings.aiMode = e.target.value === 'claude_code' ? 'claude_code' : 'auto';
+      persist();
+      updateGlobalBadges();
+      showToast(isClaudeMode() ? '已切換為公司 Claude Code 協作模式' : '已切換為內建試玩 / Gemini 模式', 'success');
+    });
+
+    $('save-ai-settings-btn').addEventListener('click', () => {
+      state.settings.aiMode = $('ai-dispatch-mode').value === 'claude_code' ? 'claude_code' : 'auto';
+      state.settings.apiKey = $('gemini-api-key').value.trim();
+      state.settings.model = $('gemini-model').value || 'gemini-2.5-flash';
+      persist();
+      updateGlobalBadges();
+      if (isClaudeMode()) {
+        showToast('已儲存設定（目前為公司 Claude Code 協作模式）', 'success');
+      } else {
+        showToast(AI.hasLiveKey(state.settings) ? '已啟用 Gemini 雲端 AI' : '已切換回內建試玩模式', 'success');
+      }
+    });
+
+    $('clear-ai-key-btn').addEventListener('click', () => {
+      $('gemini-api-key').value = '';
+      state.settings.apiKey = '';
+      persist();
+      updateGlobalBadges();
+      $('ai-test-result').hidden = true;
+      showToast('已清除金鑰並切回試玩模式');
+    });
+
+    $('test-ai-btn').addEventListener('click', async () => {
+      const key = $('gemini-api-key').value.trim();
+      const model = $('gemini-model').value || 'gemini-2.5-flash';
+      const out = $('ai-test-result');
+      out.hidden = false;
+      out.className = 'test-result';
+      out.textContent = '測試連線中…';
+      const res = await AI.testGeminiConnection(key, model);
+      out.className = 'test-result ' + (res.ok ? 'ok' : 'err');
+      out.textContent = res.message;
+    });
+
+    // Backup & Export
+    $('export-json-btn').addEventListener('click', () => {
+      const filename = 'MyCloudOffice-backup-' + S.todayStr() + '.json';
+      downloadFile(filename, JSON.stringify(state, null, 2), 'application/json;charset=utf-8');
+      showToast('已下載 JSON 備份檔', 'success');
+    });
+
+    $('import-json-btn').addEventListener('click', () => $('import-json-input').click());
+    $('import-json-input').addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          state = S.importJSON(String(reader.result));
+          renderToday();
+          renderBoard();
+          renderReport();
+          renderSettings();
+          showToast('已匯入備份資料！', 'success');
+        } catch (err) {
+          showToast(err.message || '匯入失敗', 'error');
+        }
+      };
+      reader.readAsText(file);
+      e.target.value = '';
+    });
+
+    $('export-md-btn').addEventListener('click', () => {
+      const md = S.exportMarkdownSSOT(state);
+      downloadFile('MyCloudOffice-SSOT-' + S.todayStr() + '.md', md, 'text/markdown;charset=utf-8');
+      showToast('已匯出 Markdown 總表', 'success');
+    });
+
+    $('reset-demo-btn').addEventListener('click', () => {
+      state = S.resetDemoData();
+      boardProjectFilter = 'all';
+      boardSearch = '';
+      $('board-search').value = '';
+      renderToday();
+      renderBoard();
+      renderReport();
+      renderSettings();
+      showToast('已重置為示範資料', 'success');
+    });
+
+    // Auto-detect external folder changes when returning to tab
+    window.addEventListener('focus', checkFolderUpdatesOnFocus);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) checkFolderUpdatesOnFocus();
+    });
+
+    // Popstate & ESC
+    window.addEventListener('popstate', handlePopState);
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && overlayStack.length > 0) {
+        closeOverlay(overlayStack[overlayStack.length - 1]);
+      }
+    });
+  }
+
+  function addPlaybookRule() {
+    const input = $('playbook-new-input');
+    const text = input.value.trim();
+    if (!text) return;
+    state.playbook.push(text);
+    input.value = '';
+    persist();
+    renderSettings();
+    showToast('已新增規則', 'success');
+  }
+
+  async function handleRefineReportBlock(blockKey, action, btn) {
+    const ta = $('report-' + blockKey);
+    if (!ta) return;
+    const origText = ta.value.trim();
+    if (!origText) {
+      showToast('此段落目前沒有文字', 'error');
+      return;
+    }
+    const prevLabel = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '處理中…';
+    const res = await AI.refineReportBlock(blockKey, origText, action, state.playbook, state.settings);
+    ta.value = res.text;
+    state.reportDraft[blockKey] = res.text;
+    state.reportDraft.updatedAt = new Date().toISOString();
+    persist();
+    btn.disabled = false;
+    btn.textContent = prevLabel;
+    showToast('已完成潤飾', 'success');
+  }
+
+  /* ==================== Folder Sync Handlers ==================== */
+  async function buildInboxProposalFromFile(fileInfo) {
+    if (isClaudeMode()) {
+      const title = fileInfo.subject || fileInfo.filename.replace(/\.[^.]+$/, '');
+      const defaultProject = (state.tasks[0] && state.tasks[0].project) || '一般工作';
+      return {
+        actionType: 'create_task',
+        targetTaskId: '',
+        title,
+        project: defaultProject,
+        source: fileInfo.source || 'Outlook',
+        priority: 'medium',
+        dueDate: S.offsetDate(3),
+        goal: '確認此收件訊息後續處理方式。',
+        context: fileInfo.from ? '來源窗口：' + fileInfo.from : '匯入自資料夾 inbox/' + fileInfo.filename,
+        summary: (fileInfo.text || '').slice(0, 180),
+        blocker: '',
+        rawSource: '[' + (fileInfo.source || 'Outlook') + ' · ' + fileInfo.filename + '] ' + (fileInfo.text || '').slice(0, 600),
+        imageDataUrl: ''
+      };
+    }
+    return await AI.parseInboxInput({
+      text: fileInfo.text,
+      source: fileInfo.source || 'Outlook',
+      imageDataUrl: '',
+      tasks: state.tasks,
+      playbook: state.playbook,
+      settings: state.settings
+    });
+  }
+
+  function applySyncedState(nextState) {
+    state = nextState;
+    S.saveState(state);
+    renderToday();
+    renderBoard();
+    renderReport();
+    renderSettings();
+    updateGlobalBadges();
+  }
+
+  async function handleConnectFolder() {
+    if (!FS) return;
+    const res = await FS.connectFolder(state);
+    if (res.cancelled) return;
+    if (!res.ok) {
+      showToast(res.message || '無法連結資料夾', 'error');
+      updateFolderSyncUI();
+      return;
+    }
+    folderHasUpdates = false;
+    if (res.mode === 'loaded') {
+      applySyncedState(res.state);
+      showToast('已載入「' + res.folderName + '」既有資料！', 'success');
+    } else {
+      updateFolderSyncUI();
+      showToast('已建立同步檔於「' + res.folderName + '」（含 CLAUDE.md）', 'success');
+    }
+  }
+
+  async function handleReconnectFolder() {
+    if (!FS) return;
+    const res = await FS.reconnectSavedHandle(state, buildInboxProposalFromFile);
+    if (!res.ok) {
+      showToast(res.message || '重新授權失敗', 'error');
+      updateFolderSyncUI();
+      return;
+    }
+    folderHasUpdates = false;
+    applySyncedState(res.state);
+    const extra = res.inboxImported > 0 ? '，並匯入 ' + res.inboxImported + ' 筆新訊息' : '';
+    showToast('已重新連線並完成同步' + extra, 'success');
+  }
+
+  async function handleSyncFolder(isAuto) {
+    if (!FS || !FS.isConnected() || isSyncingFolder) return;
+    isSyncingFolder = true;
+    clearTimeout(folderSaveTimer);
+    try {
+      const res = await FS.syncFromFolder(state, buildInboxProposalFromFile);
+      if (!res.ok) {
+        if (!isAuto) showToast(res.message || '同步失敗', 'error');
+        return;
+      }
+      folderHasUpdates = false;
+      applySyncedState(res.state);
+      if (res.inboxImported > 0) {
+        showToast('已同步並匯入 ' + res.inboxImported + ' 筆收件匣新訊息！', 'success');
+      } else if (isAuto) {
+        showToast('已自動同步資料夾最新進度', 'success');
+      } else {
+        showToast('已完成資料夾雙向同步', 'success');
+      }
+    } finally {
+      isSyncingFolder = false;
+      updateFolderSyncUI();
+    }
+  }
+
+  async function checkFolderUpdatesOnFocus() {
+    if (!FS || !FS.isConnected() || isSyncingFolder) return;
+    const diff = await FS.checkExternalChanges();
+    if (!diff.stateChanged && diff.inboxCount === 0) return;
+
+    const activeTag = document.activeElement && document.activeElement.tagName;
+    const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+    if (overlayStack.length === 0 && !isTyping) {
+      await handleSyncFolder(true);
+    } else {
+      folderHasUpdates = true;
+      updateFolderSyncUI();
+      showToast('偵測到資料夾有新更新，請點「同步資料夾」');
+    }
+  }
+
+  /* ==================== Init ==================== */
+  function registerServiceWorker() {
+    if (!('serviceWorker' in navigator)) return;
+    if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+    navigator.serviceWorker.register('./sw.js').catch(() => null);
+  }
+
+  async function init() {
+    try {
+      history.replaceState({ type: 'tab', tab: 'today' }, '');
+    } catch (err) {
+      // Ignore
+    }
+    bindEvents();
+    renderToday();
+    registerServiceWorker();
+
+    if (FS) {
+      const st = await FS.initSavedHandle();
+      updateFolderSyncUI();
+      if (st.permissionState === 'connected') {
+        await handleSyncFolder(true);
+      }
+    }
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+})();
