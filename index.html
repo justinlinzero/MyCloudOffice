@@ -48,8 +48,8 @@
       <div class="header-actions">
         <button type="button" class="folder-pill" id="folder-status-btn">連結資料夾</button>
         <span class="engine-pill" id="engine-status-pill">試玩模式</span>
-        <button type="button" class="theme-toggle-btn" id="theme-toggle-btn" aria-label="切換深淺色" title="切換淺色模式">☀</button>
-        <button type="button" class="btn btn-ghost btn-sm" id="open-sop-btn">新手 SOP</button>
+        <button type="button" class="theme-toggle-btn header-icon-btn" id="theme-toggle-btn" aria-label="切換深淺色" title="切換淺色模式">☀</button>
+        <button type="button" class="header-icon-btn" id="open-sop-btn" aria-label="新手 SOP" title="新手 SOP">?</button>
       </div>
     </div>
   </header>
@@ -82,6 +82,7 @@
                 <span class="btn-label">收 LINE</span>
                 <span class="inline-badge" id="inbox-line-badge" hidden>0</span>
               </button>
+              <button type="button" class="btn btn-secondary btn-sm" id="inbox-send-line-btn" hidden>傳到 LINE</button>
               <button type="button" class="btn btn-soft btn-sm" id="inbox-sync-folder-btn" hidden>同步收件匣</button>
             </div>
           </div>
@@ -198,6 +199,7 @@
           <button type="button" class="btn btn-secondary" id="copy-report-text-btn">複製純文字</button>
           <button type="button" class="btn btn-secondary" id="copy-report-ai-btn">複製給 AI</button>
           <button type="button" class="btn btn-soft" id="open-teleprompter-btn">提詞模式</button>
+          <button type="button" class="btn btn-secondary" id="report-send-line-btn" hidden>傳到 LINE</button>
         </div>
       </div>
 
@@ -318,6 +320,7 @@
               <span class="btn-label">立即收取</span>
               <span class="inline-badge" id="settings-line-badge" hidden>0</span>
             </button>
+            <button type="button" class="btn btn-secondary" id="settings-send-line-btn" hidden>傳到 LINE</button>
             <button type="button" class="btn btn-ghost" id="clear-line-settings-btn">清除設定</button>
           </div>
           <div id="line-test-result" class="test-result" style="margin-top: 12px;" hidden></div>
@@ -528,6 +531,7 @@
             <div class="btn-row-compact">
               <button type="button" class="btn btn-soft btn-sm" id="task-run-ai-btn">交給 AI</button>
               <button type="button" class="btn btn-secondary btn-sm" id="task-copy-draft-btn">複製草稿</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="task-send-line-btn" hidden>傳到 LINE</button>
             </div>
           </div>
 
@@ -627,6 +631,33 @@
       <div class="modal-body" id="help-modal-body"></div>
       <div class="modal-foot">
         <button type="button" class="btn btn-primary" data-close-modal="help-modal">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 彈窗：傳送到 LINE -->
+  <div class="modal-backdrop" id="line-send-modal" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="line-send-modal-title">
+      <div class="modal-head">
+        <h2 class="modal-title" id="line-send-modal-title">傳送到 LINE</h2>
+        <button type="button" class="icon-close-btn" data-close-modal="line-send-modal" aria-label="關閉">×</button>
+      </div>
+      <div class="modal-body">
+        <textarea
+          id="line-send-text"
+          class="text-area-sm"
+          rows="5"
+          maxlength="4500"
+          placeholder="輸入要傳到手機 LINE 的內容..."
+        ></textarea>
+        <div class="line-send-meta">
+          <span class="field-note">直接傳送到已綁定的「工作收件匣」LINE（支援 Ctrl+Enter）</span>
+          <span class="field-note" id="line-send-count">0 / 4500</span>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-close-modal="line-send-modal">取消</button>
+        <button type="button" class="btn btn-primary" id="line-send-submit-btn">立即傳送</button>
       </div>
     </div>
   </div>

@@ -256,7 +256,8 @@ button {
   gap: 10px;
 }
 
-.theme-toggle-btn {
+.theme-toggle-btn,
+.header-icon-btn {
   width: 34px;
   height: 34px;
   border-radius: 50%;
@@ -267,12 +268,14 @@ button {
   align-items: center;
   justify-content: center;
   font-size: 1rem;
+  font-weight: 700;
   line-height: 1;
   flex-shrink: 0;
   transition: all 0.15s ease;
 }
 
-.theme-toggle-btn:hover {
+.theme-toggle-btn:hover,
+.header-icon-btn:hover {
   border-color: var(--primary);
   color: var(--primary);
   background: var(--primary-soft);
@@ -1419,6 +1422,18 @@ button {
   padding: 16px;
 }
 
+#line-send-modal {
+  z-index: 85;
+}
+
+.line-send-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .modal {
   width: 100%;
   max-width: 580px;
@@ -1878,7 +1893,8 @@ button {
     gap: 8px;
   }
 
-  .theme-toggle-btn {
+  .theme-toggle-btn,
+  .header-icon-btn {
     width: 32px;
     height: 32px;
     font-size: 0.95rem;
@@ -1886,11 +1902,6 @@ button {
 
   .folder-pill {
     display: none;
-  }
-
-  #open-sop-btn {
-    padding: 6px 10px;
-    font-size: 0.85rem;
   }
 }
 

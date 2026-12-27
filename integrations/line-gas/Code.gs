@@ -22,6 +22,7 @@ const LOCKED_USER_PROP_KEY = 'LOCKED_LINE_USER_ID';
 const HEADERS = ['id', 'receivedAt', 'type', 'priority', 'text', 'imageDataUrl', 'driveFileId'];
 const MAX_CELL_DATAURL_LEN = 44000; // Google Sheets 單格上限 50,000 字元，留安全緩衝
 const MAX_IMAGE_BYTES = 1500000;    // 單張暫存圖片上限約 1.5 MB
+const MAX_PUSH_TEXT_LEN = 4500;     // LINE 單則推播文字安全上限
 
 /* ==================== 工具函式 ==================== */
 function jsonOutput(obj) {
@@ -94,6 +95,51 @@ function replyLineMessage(replyToken, text) {
   }
 }
 
+function pushLineMessage(toUserId, text) {
+  if (!LINE_CHANNEL_ACCESS_TOKEN || !LINE_CHANNEL_ACCESS_TOKEN.trim()) {
+    return { ok: false, error: 'missing_channel_token' };
+  }
+  if (!toUserId) {
+    return { ok: false, error: 'not_bound' };
+  }
+  const cleanText = String(text || '').trim();
+  if (!cleanText) {
+    return { ok: false, error: 'empty_text' };
+  }
+  const safeText = cleanText.length > MAX_PUSH_TEXT_LEN
+    ? cleanText.slice(0, MAX_PUSH_TEXT_LEN - 1) + '…'
+    : cleanText;
+  try {
+    const res = UrlFetchApp.fetch('https://api.line.me/v2/bot/message/push', {
+      method: 'post',
+      contentType: 'application/json',
+      headers: {
+        Authorization: 'Bearer ' + LINE_CHANNEL_ACCESS_TOKEN
+      },
+      payload: JSON.stringify({
+        to: String(toUserId),
+        messages: [{ type: 'text', text: safeText }]
+      }),
+      muteHttpExceptions: true
+    });
+    const code = res.getResponseCode();
+    if (code === 200) {
+      return { ok: true, pushed: true };
+    }
+    if (code === 429) {
+      return { ok: false, error: 'quota_exceeded', status: 429 };
+    }
+    return {
+      ok: false,
+      error: 'line_api_error',
+      status: code,
+      detail: String(res.getContentText() || '').slice(0, 200)
+    };
+  } catch (err) {
+    return { ok: false, error: 'line_api_error', detail: String(err && err.message || err) };
+  }
+}
+
 function fetchLineImage(messageId) {
   if (!messageId || !LINE_CHANNEL_ACCESS_TOKEN) {
     return { imageDataUrl: '', driveFileId: '', note: '' };
@@ -136,6 +182,16 @@ function doPost(e) {
       return jsonOutput({ ok: true });
     }
     const body = JSON.parse(e.postData.contents);
+
+    // 支援 MyCloudOffice 主動推播文字到已綁定的本人 LINE（不寫入雲端試算表，零痕跡）
+    if (body && body.action === 'push') {
+      const token = String(body.token || '');
+      if (!SECRET_TOKEN || token !== SECRET_TOKEN) {
+        return jsonOutput({ ok: false, error: 'unauthorized' });
+      }
+      return jsonOutput(pushLineMessage(getAllowedUserId(), body.text));
+    }
+
     const events = Array.isArray(body.events) ? body.events : [];
     const sheet = getOrCreateQueueSheet();
 
@@ -308,8 +364,14 @@ function doGet(e) {
     return jsonOutput({
       ok: true,
       pendingCount: getPendingCount(sheet),
-      locked: Boolean(getAllowedUserId())
+      locked: Boolean(getAllowedUserId()),
+      canPush: Boolean(LINE_CHANNEL_ACCESS_TOKEN && LINE_CHANNEL_ACCESS_TOKEN.trim() && getAllowedUserId()),
+      version: '2.4'
     });
+  }
+
+  if (action === 'push') {
+    return jsonOutput(pushLineMessage(getAllowedUserId(), params.text));
   }
 
   if (action === 'pull') {

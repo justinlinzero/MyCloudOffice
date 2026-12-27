@@ -18,6 +18,7 @@
   let isRecording = false;
   let overlayStack = [];
   let isHandlingPop = false;
+  let ignorePopCount = 0;
   let processingTaskIds = new Set();
   let folderHasUpdates = false;
   let folderSaveTimer = null;
@@ -92,11 +93,11 @@
       ]
     },
     lineSync: {
-      title: 'LINE 收件橋接說明',
+      title: 'LINE 雙向橋接說明',
       items: [
-        '在「工作專用 Google 帳號」部署專案內的 integrations/line-gas/Code.gs，並接上你個人專屬的免費 LINE 官方帳號（步驟見 SETUP.md）。',
-        '手機私人 LINE 收到公事時，只需長按轉傳給這個機器人（支援文字、截圖與 #緊急 標記），完全不需在公司電腦安裝 LINE。',
-        '回到 MyCloudOffice 按「收 LINE」後，訊息會轉成待確認提案卡並寫入公司資料夾，確認存檔成功後會立刻清空雲端暫存（取後即焚）。',
+        '在「工作專用 Google 帳號」部署 integrations/line-gas/Code.gs，並接上個人專屬的免費 LINE 官方帳號（步驟見 SETUP.md）。',
+        '手機 → 電腦：私人 LINE 長按轉傳公事或截圖給機器人（支援 #緊急 標記），回到網頁按「收 LINE」寫入公司資料夾後立即清空雲端暫存（取後即焚）。',
+        '電腦 → 手機：在萬用投遞箱、任務詳情、例會報告或設定按「傳到 LINE」，即可直接推播文字回你的手機 LINE（免費方案每月 200 則主動推播，不寫入試算表留痕）。',
         'GAS 網址與專屬暗號只存在這個瀏覽器本機，絕對不會寫進公司 OneDrive 資料夾。'
       ]
     },
@@ -407,17 +408,20 @@
     if (!options.fromPop && !options.skipHistoryBack) {
       try {
         if (history.state && history.state.type === 'overlay' && history.state.id === id) {
-          isHandlingPop = true;
+          ignorePopCount += 1;
           history.back();
-          setTimeout(() => { isHandlingPop = false; }, 60);
         }
       } catch (err) {
-        isHandlingPop = false;
+        if (ignorePopCount > 0) ignorePopCount -= 1;
       }
     }
   }
 
   function handlePopState(event) {
+    if (ignorePopCount > 0) {
+      ignorePopCount -= 1;
+      return;
+    }
     isHandlingPop = true;
     // Priority: Lightbox -> top modal/teleprompter -> previous tab -> today
     if (overlayStack.length > 0) {
@@ -504,6 +508,10 @@
       settingsPullBtn.hidden = !configured;
       settingsPullBtn.classList.toggle('btn-line-alert', hasPending);
     }
+    ['inbox-send-line-btn', 'report-send-line-btn', 'settings-send-line-btn', 'task-send-line-btn'].forEach((id) => {
+      const btn = $(id);
+      if (btn) btn.hidden = !configured;
+    });
     if (inboxBadge) {
       inboxBadge.hidden = !hasPending;
       inboxBadge.textContent = String(linePendingCount);
@@ -1859,6 +1867,33 @@
     $('inbox-sync-folder-btn').addEventListener('click', () => handleSyncFolder(false));
     $('inbox-pull-line-btn').addEventListener('click', () => handlePullLine(false));
     $('settings-pull-line-btn').addEventListener('click', () => handlePullLine(false));
+    $('inbox-send-line-btn').addEventListener('click', () => {
+      openLineSendModal(($('inbox-text').value || '').trim());
+    });
+    $('report-send-line-btn').addEventListener('click', () => {
+      openLineSendModal(getPlainReportText());
+    });
+    $('settings-send-line-btn').addEventListener('click', () => {
+      openLineSendModal('');
+    });
+    $('task-send-line-btn').addEventListener('click', () => {
+      const draft = ($('task-ai-draft').value || '').trim();
+      const title = ($('task-title').value || '').trim();
+      const summary = ($('task-summary').value || '').trim();
+      const fallback = [title, summary].filter(Boolean).join('\n');
+      openLineSendModal(draft || fallback);
+    });
+    $('line-send-text').addEventListener('input', (e) => {
+      const counter = $('line-send-count');
+      if (counter) counter.textContent = (e.target.value || '').length + ' / 4500';
+    });
+    $('line-send-text').addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        handleSendLineMessage();
+      }
+    });
+    $('line-send-submit-btn').addEventListener('click', handleSendLineMessage);
     $('save-line-settings-btn').addEventListener('click', () => {
       const url = ($('line-gas-url').value || '').trim();
       const token = ($('line-gas-token').value || '').trim();
@@ -2046,6 +2081,58 @@
     btn.disabled = false;
     btn.textContent = prevLabel;
     showToast('已完成潤飾', 'success');
+  }
+
+  function openLineSendModal(initialText) {
+    if (!LS || !LS.isConfigured(state.settings)) {
+      showToast('請先到「設定 → LINE 收件橋接」完成設定', 'error');
+      return;
+    }
+    const ta = $('line-send-text');
+    const counter = $('line-send-count');
+    const text = String(initialText || '');
+    if (ta) ta.value = text;
+    if (counter) counter.textContent = text.length + ' / 4500';
+    openOverlay('line-send-modal');
+    setTimeout(() => {
+      if (ta) ta.focus();
+    }, 60);
+  }
+
+  async function handleSendLineMessage() {
+    if (!LS || !LS.isConfigured(state.settings)) {
+      showToast('請先到「設定 → LINE 收件橋接」完成設定', 'error');
+      return;
+    }
+    const ta = $('line-send-text');
+    const btn = $('line-send-submit-btn');
+    const text = ta ? ta.value.trim() : '';
+    if (!text) {
+      showToast('請先輸入要傳送的內容', 'error');
+      if (ta) ta.focus();
+      return;
+    }
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '傳送中…';
+    }
+    try {
+      const res = await LS.pushMessage(state.settings, text);
+      if (res && res.ok) {
+        if (ta) ta.value = '';
+        const counter = $('line-send-count');
+        if (counter) counter.textContent = '0 / 4500';
+        closeOverlay('line-send-modal');
+        showToast(res.message || '已傳送到你的手機 LINE！', 'success');
+      } else {
+        showToast((res && res.message) || '傳送到 LINE 失敗', 'error');
+      }
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '立即傳送';
+      }
+    }
   }
 
   /* ==================== LINE Bridge Pull & Burn ==================== */
