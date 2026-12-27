@@ -51,14 +51,23 @@
         return { ok: false, message: '連線異常：' + ((data && data.error) || '未知錯誤') };
       }
       const lockMsg = data.locked ? '已鎖定本人 LINE' : '尚未在 LINE 傳送 /綁定';
-      const pushMsg = data.version
-        ? (data.canPush ? '｜雙向已就緒' : '｜請確認 Token 與 /綁定')
-        : '｜更新 Code.gs 可啟用傳送到 LINE';
+      const hasV25 = Boolean(data.canPushImage) || (data.version && Number(data.version) >= 2.5);
+      let pushMsg = '';
+      if (!data.version) {
+        pushMsg = '｜更新 Code.gs 可啟用雙向圖文傳送';
+      } else if (!data.canPush) {
+        pushMsg = '｜請確認 Token 與 /綁定';
+      } else if (hasV25) {
+        pushMsg = '｜雙向圖文已就緒';
+      } else {
+        pushMsg = '｜已支援傳文字（更新 Code.gs 可傳截圖）';
+      }
       return {
         ok: true,
         pendingCount: Number(data.pendingCount || 0),
         locked: Boolean(data.locked),
         canPush: Boolean(data.canPush),
+        canPushImage: Boolean(data.canPushImage),
         version: data.version || '',
         message: '連線成功！（待收 ' + Number(data.pendingCount || 0) + ' 則｜' + lockMsg + pushMsg + '）'
       };
@@ -110,7 +119,33 @@
     }
   }
 
-  function compressDataUrl(dataUrl) {
+  function estimateDataUrlBytes(dataUrl) {
+    const idx = dataUrl.indexOf(',');
+    if (idx === -1) return 0;
+    const b64Len = dataUrl.length - idx - 1;
+    return Math.ceil((b64Len * 3) / 4);
+  }
+
+  function renderCanvasJpeg(img, maxW, quality) {
+    const scale = img.width > maxW ? maxW / img.width : 1;
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    return canvas.toDataURL('image/jpeg', quality);
+  }
+
+  function compressDataUrl(dataUrl, options) {
+    const opts = options || {};
+    const maxW = Number(opts.maxWidth) > 0 ? Number(opts.maxWidth) : 1000;
+    const initialQuality = Number(opts.quality) > 0 ? Number(opts.quality) : 0.78;
+    const maxBytes = Number(opts.maxBytes) > 0 ? Number(opts.maxBytes) : 0;
+
     return new Promise((resolve) => {
       if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
         resolve('');
@@ -119,22 +154,38 @@
       const img = new Image();
       img.onload = () => {
         try {
-          const maxW = 1000;
-          const scale = img.width > maxW ? maxW / img.width : 1;
-          const w = Math.max(1, Math.round(img.width * scale));
-          const h = Math.max(1, Math.round(img.height * scale));
-          const canvas = document.createElement('canvas');
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext('2d');
-          ctx.drawImage(img, 0, 0, w, h);
-          resolve(canvas.toDataURL('image/jpeg', 0.78));
+          let out = renderCanvasJpeg(img, maxW, initialQuality);
+          if (maxBytes > 0) {
+            const steps = [0.7, 0.58, 0.45];
+            for (const q of steps) {
+              if (estimateDataUrlBytes(out) <= maxBytes) break;
+              if (q < initialQuality) {
+                out = renderCanvasJpeg(img, maxW, q);
+              }
+            }
+            if (estimateDataUrlBytes(out) > maxBytes) {
+              const smallerW = Math.min(maxW, 960);
+              for (const q of [0.65, 0.5, 0.4]) {
+                out = renderCanvasJpeg(img, smallerW, q);
+                if (estimateDataUrlBytes(out) <= maxBytes) break;
+              }
+            }
+          }
+          resolve(out);
         } catch (err) {
           resolve(dataUrl);
         }
       };
       img.onerror = () => resolve(dataUrl);
       img.src = dataUrl;
+    });
+  }
+
+  function compressForLinePush(dataUrl) {
+    return compressDataUrl(dataUrl, {
+      maxWidth: 1280,
+      quality: 0.82,
+      maxBytes: 950000
     });
   }
 
@@ -159,14 +210,16 @@
     }
   }
 
-  async function pushMessage(settings, text) {
+  async function pushMessage(settings, text, imageDataUrl) {
     if (!isConfigured(settings)) {
       return { ok: false, message: '請先到「設定 → LINE 收件橋接」完成設定' };
     }
     const cleanText = String(text || '').trim();
-    if (!cleanText) {
-      return { ok: false, message: '請先輸入要傳送的內容' };
+    const rawImg = String(imageDataUrl || '').trim();
+    if (!cleanText && !rawImg) {
+      return { ok: false, message: '請先輸入文字或貼上截圖' };
     }
+    const cleanImg = rawImg ? await compressForLinePush(rawImg) : '';
     try {
       const res = await fetch(normalizeUrl(settings.lineGasUrl), {
         method: 'POST',
@@ -174,7 +227,8 @@
         body: JSON.stringify({
           action: 'push',
           token: String(settings.lineGasToken || '').trim(),
-          text: cleanText
+          text: cleanText,
+          imageDataUrl: cleanImg
         }),
         redirect: 'follow',
         cache: 'no-store'
@@ -190,6 +244,12 @@
         return { ok: false, message: '回傳格式不是 JSON，請確認 GAS 部署網址與「所有人」權限' };
       }
       if (data && data.ok && data.pushed === true) {
+        if (cleanImg && !data.hasImage) {
+          return { ok: false, message: '文字已送出，但 GAS 尚未升級 V2.5（請更新 Code.gs 以支援傳截圖）' };
+        }
+        if (cleanImg) {
+          return { ok: true, message: '已傳送截圖到你的手機 LINE（雲端暫存 30 分鐘後自動刪除）' };
+        }
         return { ok: true, message: '已傳送到你的手機 LINE！' };
       }
       if (data && data.ok && !data.pushed) {
@@ -206,7 +266,19 @@
         return { ok: false, message: 'Code.gs 尚未填入 LINE_CHANNEL_ACCESS_TOKEN' };
       }
       if (errCode === 'empty_text') {
-        return { ok: false, message: '請先輸入要傳送的內容' };
+        if (cleanImg && !cleanText) {
+          return { ok: false, message: 'GAS 腳本尚未升級 V2.5，請更新 Code.gs 並部署「新版本」以支援傳截圖' };
+        }
+        return { ok: false, message: '請先輸入文字或貼上截圖' };
+      }
+      if (errCode === 'image_too_large') {
+        return { ok: false, message: '圖片太大，請縮小範圍後再截圖' };
+      }
+      if (errCode === 'invalid_image') {
+        return { ok: false, message: '圖片格式不支援，請重新貼上截圖' };
+      }
+      if (errCode === 'drive_share_failed') {
+        return { ok: false, message: 'Google Drive 暫存權限設定失敗，請確認工作 Google 帳號允許建立暫存檔' };
       }
       if (errCode === 'quota_exceeded') {
         return { ok: false, message: '本月 LINE 免費推播額度已用完（每月 200 則）' };
@@ -225,6 +297,7 @@
     pullMessages,
     ackMessages,
     pushMessage,
-    compressDataUrl
+    compressDataUrl,
+    compressForLinePush
   };
 })();

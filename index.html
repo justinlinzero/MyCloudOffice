@@ -637,7 +637,7 @@
 
   <!-- 彈窗：傳送到 LINE -->
   <div class="modal-backdrop" id="line-send-modal" hidden>
-    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="line-send-modal-title">
+    <div class="modal modal-sm" id="line-send-dialog" role="dialog" aria-modal="true" aria-labelledby="line-send-modal-title">
       <div class="modal-head">
         <h2 class="modal-title" id="line-send-modal-title">傳送到 LINE</h2>
         <button type="button" class="icon-close-btn" data-close-modal="line-send-modal" aria-label="關閉">×</button>
@@ -648,12 +648,23 @@
           class="text-area-sm"
           rows="5"
           maxlength="4500"
-          placeholder="輸入要傳到手機 LINE 的內容..."
+          placeholder="輸入文字，或直接按 Ctrl+V 貼上電腦截圖..."
         ></textarea>
-        <div class="line-send-meta">
-          <span class="field-note">直接傳送到已綁定的「工作收件匣」LINE（支援 Ctrl+Enter）</span>
+        <div id="line-send-image-preview" class="image-preview-strip" hidden>
+          <div class="preview-thumb-wrap">
+            <img id="line-send-preview-img" src="" alt="待傳送截圖">
+            <button type="button" class="preview-remove-btn" id="line-send-remove-img-btn" aria-label="移除截圖">×</button>
+          </div>
+          <span class="preview-label">暫存雲端 30 分鐘後自動刪除</span>
+        </div>
+        <div class="line-send-toolbar">
+          <div>
+            <input type="file" id="line-send-file-input" accept="image/*" hidden>
+            <button type="button" class="btn btn-secondary btn-sm" id="line-send-image-btn">貼截圖</button>
+          </div>
           <span class="field-note" id="line-send-count">0 / 4500</span>
         </div>
+        <span class="field-note">支援 Ctrl+V 貼圖與 Ctrl+Enter 傳送（圖片暫存 30 分鐘自動清除）</span>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn btn-ghost" data-close-modal="line-send-modal">取消</button>

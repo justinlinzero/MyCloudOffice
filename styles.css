@@ -1426,12 +1426,20 @@ button {
   z-index: 85;
 }
 
-.line-send-meta {
+.line-send-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  flex-wrap: wrap;
+}
+
+#line-send-modal .image-preview-strip {
+  margin-top: 0;
+}
+
+#line-send-dialog.drag-over {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px var(--primary-soft), var(--shadow-lg);
 }
 
 .modal {

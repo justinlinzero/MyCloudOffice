@@ -19,6 +19,9 @@ const ALLOWED_LINE_USER_ID = ''; // 可留空！部署後在 LINE 傳「/綁定 
 const QUEUE_SHEET_NAME = 'InboxQueue';
 const TEMP_IMAGE_FOLDER_NAME = 'MCO_Temp_Images';
 const LOCKED_USER_PROP_KEY = 'LOCKED_LINE_USER_ID';
+const TEMP_PUSH_FILES_PROP_KEY = 'TEMP_PUSH_FILES';
+const PUSH_IMAGE_TTL_MS = 30 * 60 * 1000; // 30 分鐘後自動刪除雲端暫存推播圖
+const PUSH_IMAGE_PREFIX = 'mco_push_';
 const HEADERS = ['id', 'receivedAt', 'type', 'priority', 'text', 'imageDataUrl', 'driveFileId'];
 const MAX_CELL_DATAURL_LEN = 44000; // Google Sheets 單格上限 50,000 字元，留安全緩衝
 const MAX_IMAGE_BYTES = 1500000;    // 單張暫存圖片上限約 1.5 MB
@@ -69,10 +72,244 @@ function genItemId() {
 function trashDriveFileSafe(fileId) {
   if (!fileId) return;
   try {
-    DriveApp.getFileById(String(fileId)).setTrashed(true);
+    const file = DriveApp.getFileById(String(fileId));
+    try {
+      file.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+    } catch (shareErr) {
+      // 權限撤銷失敗不阻擋丟入垃圾桶
+    }
+    file.setTrashed(true);
   } catch (err) {
     // 檔案可能已被手動刪除，略過即可
   }
+}
+
+function readTempPushFiles() {
+  try {
+    const raw = PropertiesService.getScriptProperties().getProperty(TEMP_PUSH_FILES_PROP_KEY);
+    if (!raw) return [];
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? list : [];
+  } catch (err) {
+    return [];
+  }
+}
+
+function writeTempPushFiles(list) {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    if (!Array.isArray(list) || list.length === 0) {
+      props.deleteProperty(TEMP_PUSH_FILES_PROP_KEY);
+    } else {
+      props.setProperty(TEMP_PUSH_FILES_PROP_KEY, JSON.stringify(list));
+    }
+  } catch (err) {
+    // 忽略屬性寫入例外，避免影響主流程
+  }
+}
+
+function registerTempPushFile(fileId) {
+  if (!fileId) return;
+  const list = readTempPushFiles();
+  list.push({
+    id: String(fileId),
+    expiresAt: Date.now() + PUSH_IMAGE_TTL_MS
+  });
+  writeTempPushFiles(list);
+}
+
+function schedulePushImageCleanup() {
+  try {
+    const triggers = ScriptApp.getProjectTriggers();
+    const exists = triggers.some(function (t) {
+      return t.getHandlerFunction && t.getHandlerFunction() === 'cleanupExpiredPushFiles';
+    });
+    if (!exists) {
+      ScriptApp.newTrigger('cleanupExpiredPushFiles')
+        .timeBased()
+        .after(PUSH_IMAGE_TTL_MS + 60000)
+        .create();
+    }
+  } catch (err) {
+    // 若尚未授權觸發條件，仍會由 MyCloudOffice 輪詢 ping 與下次 push 順便清理
+  }
+}
+
+function cleanupExpiredPushFiles() {
+  let lock = null;
+  let hasLock = false;
+  try {
+    lock = LockService.getScriptLock();
+    hasLock = lock.tryLock(5000);
+    if (!hasLock) return;
+
+    const now = Date.now();
+    const list = readTempPushFiles();
+    const remaining = [];
+    const handledIds = {};
+
+    list.forEach(function (entry) {
+      if (!entry || !entry.id) return;
+      const fid = String(entry.id);
+      if (now >= Number(entry.expiresAt || 0)) {
+        trashDriveFileSafe(fid);
+        handledIds[fid] = true;
+      } else {
+        remaining.push({ id: fid, expiresAt: Number(entry.expiresAt) });
+      }
+    });
+
+    // 額外掃描暫存資料夾，清除可能遺漏超過 TTL+5 分鐘的孤兒推播圖
+    try {
+      const folders = DriveApp.getFoldersByName(TEMP_IMAGE_FOLDER_NAME);
+      if (folders.hasNext()) {
+        const folder = folders.next();
+        const files = folder.getFiles();
+        const orphanCutoff = now - (PUSH_IMAGE_TTL_MS + 5 * 60 * 1000);
+        while (files.hasNext()) {
+          const f = files.next();
+          const name = f.getName() || '';
+          const fid = f.getId();
+          if (name.indexOf(PUSH_IMAGE_PREFIX) === 0 && !handledIds[fid]) {
+            const created = f.getDateCreated ? f.getDateCreated().getTime() : 0;
+            if (created > 0 && created < orphanCutoff) {
+              trashDriveFileSafe(fid);
+            }
+          }
+        }
+      }
+    } catch (scanErr) {
+      // 掃描失敗不影響主流程
+    }
+
+    writeTempPushFiles(remaining);
+
+    // 重新整理一次性清理觸發器
+    try {
+      const triggers = ScriptApp.getProjectTriggers();
+      triggers.forEach(function (t) {
+        if (t.getHandlerFunction && t.getHandlerFunction() === 'cleanupExpiredPushFiles') {
+          ScriptApp.deleteTrigger(t);
+        }
+      });
+      if (remaining.length > 0) {
+        let earliest = remaining[0].expiresAt;
+        for (let i = 1; i < remaining.length; i++) {
+          if (remaining[i].expiresAt < earliest) earliest = remaining[i].expiresAt;
+        }
+        const delayMs = Math.max(60000, earliest - now + 60000);
+        ScriptApp.newTrigger('cleanupExpiredPushFiles')
+          .timeBased()
+          .after(delayMs)
+          .create();
+      }
+    } catch (trigErr) {
+      // 無觸發器權限時交由輪詢清理
+    }
+  } finally {
+    if (hasLock && lock) {
+      try { lock.releaseLock(); } catch (e) {}
+    }
+  }
+}
+
+function clearAllTempPushFiles() {
+  const list = readTempPushFiles();
+  list.forEach(function (entry) {
+    if (entry && entry.id) trashDriveFileSafe(entry.id);
+  });
+  writeTempPushFiles([]);
+}
+
+function probePublicImageUrl(url) {
+  try {
+    const res = UrlFetchApp.fetch(url, {
+      method: 'get',
+      followRedirects: true,
+      muteHttpExceptions: true
+    });
+    if (res.getResponseCode() !== 200) return false;
+    const headers = res.getHeaders() || {};
+    const ct = String(headers['Content-Type'] || headers['content-type'] || '').toLowerCase();
+    return ct.indexOf('image/') === 0;
+  } catch (err) {
+    return false;
+  }
+}
+
+function resolvePublicDriveImageUrls(fileId) {
+  const candidates = [
+    {
+      originalContentUrl: 'https://lh3.googleusercontent.com/d/' + fileId + '=w1400',
+      previewImageUrl: 'https://lh3.googleusercontent.com/d/' + fileId + '=w480'
+    },
+    {
+      originalContentUrl: 'https://drive.google.com/thumbnail?id=' + fileId + '&sz=w1400',
+      previewImageUrl: 'https://drive.google.com/thumbnail?id=' + fileId + '&sz=w480'
+    },
+    {
+      originalContentUrl: 'https://drive.usercontent.google.com/download?id=' + fileId + '&export=view',
+      previewImageUrl: 'https://drive.usercontent.google.com/download?id=' + fileId + '&export=view'
+    }
+  ];
+
+  // 等待 Google Drive 公開權限生效並實測匿名可讀取的圖片網址
+  Utilities.sleep(500);
+  for (let i = 0; i < candidates.length; i++) {
+    if (probePublicImageUrl(candidates[i].originalContentUrl)) {
+      return candidates[i];
+    }
+    if (i === 0) {
+      Utilities.sleep(1000);
+    }
+  }
+  return candidates[0];
+}
+
+function createTempPushImage(imageDataUrl) {
+  const raw = String(imageDataUrl || '').trim();
+  const match = raw.match(/^data:(image\/(?:jpeg|jpg|png));base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) {
+    return { ok: false, error: 'invalid_image' };
+  }
+  const rawMime = match[1].toLowerCase();
+  const mime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+  const ext = mime === 'image/png' ? 'png' : 'jpg';
+  const cleanB64 = match[2].replace(/\s+/g, '');
+
+  let bytes;
+  try {
+    bytes = Utilities.base64Decode(cleanB64);
+  } catch (err) {
+    return { ok: false, error: 'invalid_image' };
+  }
+  if (!bytes || bytes.length === 0) {
+    return { ok: false, error: 'invalid_image' };
+  }
+  if (bytes.length > MAX_IMAGE_BYTES) {
+    return { ok: false, error: 'image_too_large' };
+  }
+
+  let file = null;
+  try {
+    const folder = getOrCreateTempFolder();
+    const fileName = PUSH_IMAGE_PREFIX + Date.now() + '_' + Utilities.getUuid().slice(0, 8) + '.' + ext;
+    const blob = Utilities.newBlob(bytes, mime, fileName);
+    file = folder.createFile(blob);
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (err) {
+    if (file) trashDriveFileSafe(file.getId());
+    return { ok: false, error: 'drive_share_failed', detail: String(err && err.message || err).slice(0, 160) };
+  }
+
+  const fileId = file.getId();
+  const urls = resolvePublicDriveImageUrls(fileId);
+  return {
+    ok: true,
+    fileId: fileId,
+    originalContentUrl: urls.originalContentUrl,
+    previewImageUrl: urls.previewImageUrl
+  };
 }
 
 function replyLineMessage(replyToken, text) {
@@ -95,7 +332,7 @@ function replyLineMessage(replyToken, text) {
   }
 }
 
-function pushLineMessage(toUserId, text) {
+function pushLineMessage(toUserId, text, imageDataUrl) {
   if (!LINE_CHANNEL_ACCESS_TOKEN || !LINE_CHANNEL_ACCESS_TOKEN.trim()) {
     return { ok: false, error: 'missing_channel_token' };
   }
@@ -103,12 +340,33 @@ function pushLineMessage(toUserId, text) {
     return { ok: false, error: 'not_bound' };
   }
   const cleanText = String(text || '').trim();
-  if (!cleanText) {
+  const cleanImage = String(imageDataUrl || '').trim();
+  if (!cleanText && !cleanImage) {
     return { ok: false, error: 'empty_text' };
   }
-  const safeText = cleanText.length > MAX_PUSH_TEXT_LEN
-    ? cleanText.slice(0, MAX_PUSH_TEXT_LEN - 1) + '…'
-    : cleanText;
+
+  const messages = [];
+  if (cleanText) {
+    const safeText = cleanText.length > MAX_PUSH_TEXT_LEN
+      ? cleanText.slice(0, MAX_PUSH_TEXT_LEN - 1) + '…'
+      : cleanText;
+    messages.push({ type: 'text', text: safeText });
+  }
+
+  let tempFileId = '';
+  if (cleanImage) {
+    const imgRes = createTempPushImage(cleanImage);
+    if (!imgRes.ok) {
+      return imgRes;
+    }
+    tempFileId = imgRes.fileId;
+    messages.push({
+      type: 'image',
+      originalContentUrl: imgRes.originalContentUrl,
+      previewImageUrl: imgRes.previewImageUrl
+    });
+  }
+
   try {
     const res = UrlFetchApp.fetch('https://api.line.me/v2/bot/message/push', {
       method: 'post',
@@ -118,14 +376,24 @@ function pushLineMessage(toUserId, text) {
       },
       payload: JSON.stringify({
         to: String(toUserId),
-        messages: [{ type: 'text', text: safeText }]
+        messages: messages
       }),
       muteHttpExceptions: true
     });
     const code = res.getResponseCode();
     if (code === 200) {
-      return { ok: true, pushed: true };
+      if (tempFileId) {
+        registerTempPushFile(tempFileId);
+        schedulePushImageCleanup();
+      }
+      return {
+        ok: true,
+        pushed: true,
+        hasImage: Boolean(tempFileId),
+        expiresMinutes: tempFileId ? 30 : 0
+      };
     }
+    if (tempFileId) trashDriveFileSafe(tempFileId);
     if (code === 429) {
       return { ok: false, error: 'quota_exceeded', status: 429 };
     }
@@ -136,6 +404,7 @@ function pushLineMessage(toUserId, text) {
       detail: String(res.getContentText() || '').slice(0, 200)
     };
   } catch (err) {
+    if (tempFileId) trashDriveFileSafe(tempFileId);
     return { ok: false, error: 'line_api_error', detail: String(err && err.message || err) };
   }
 }
@@ -183,13 +452,15 @@ function doPost(e) {
     }
     const body = JSON.parse(e.postData.contents);
 
-    // 支援 MyCloudOffice 主動推播文字到已綁定的本人 LINE（不寫入雲端試算表，零痕跡）
+    // 支援 MyCloudOffice 主動推播文字或截圖到已綁定的本人 LINE
+    // （純文字不寫入試算表；截圖暫存雲端 30 分鐘後自動撤銷權限並刪除）
     if (body && body.action === 'push') {
       const token = String(body.token || '');
       if (!SECRET_TOKEN || token !== SECRET_TOKEN) {
         return jsonOutput({ ok: false, error: 'unauthorized' });
       }
-      return jsonOutput(pushLineMessage(getAllowedUserId(), body.text));
+      try { cleanupExpiredPushFiles(); } catch (cleanErr) {}
+      return jsonOutput(pushLineMessage(getAllowedUserId(), body.text, body.imageDataUrl));
     }
 
     const events = Array.isArray(body.events) ? body.events : [];
@@ -248,7 +519,8 @@ function doPost(e) {
               });
               sheet.deleteRows(2, count);
             }
-            replyLineMessage(replyToken, '🗑️ 已清空暫存箱（共 ' + count + ' 則）');
+            clearAllTempPushFiles();
+            replyLineMessage(replyToken, '🗑️ 已清空暫存箱（共 ' + count + ' 則，暫存推播圖亦已一併清除）');
           } finally {
             lock.releaseLock();
           }
@@ -360,13 +632,20 @@ function doGet(e) {
   const action = String(params.action || 'ping');
   const sheet = getOrCreateQueueSheet();
 
+  // 順便清除已超過 30 分鐘的暫存推播圖片（零觸發器權限備援機制）
+  if (action === 'ping' || action === 'pull' || action === 'ack') {
+    try { cleanupExpiredPushFiles(); } catch (cleanErr) {}
+  }
+
   if (action === 'ping') {
+    const canPush = Boolean(LINE_CHANNEL_ACCESS_TOKEN && LINE_CHANNEL_ACCESS_TOKEN.trim() && getAllowedUserId());
     return jsonOutput({
       ok: true,
       pendingCount: getPendingCount(sheet),
       locked: Boolean(getAllowedUserId()),
-      canPush: Boolean(LINE_CHANNEL_ACCESS_TOKEN && LINE_CHANNEL_ACCESS_TOKEN.trim() && getAllowedUserId()),
-      version: '2.4'
+      canPush: canPush,
+      canPushImage: canPush,
+      version: '2.5'
     });
   }
 

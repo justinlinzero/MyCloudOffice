@@ -11,6 +11,7 @@
   let boardSearch = '';
   let mobileStatusFilter = 'todo';
   let pendingInboxImage = '';
+  let pendingLineSendImage = '';
   let draggingTaskId = '';
   let settleTaskId = '';
   let teleprompterFontRem = 1.6;
@@ -97,7 +98,7 @@
       items: [
         '在「工作專用 Google 帳號」部署 integrations/line-gas/Code.gs，並接上個人專屬的免費 LINE 官方帳號（步驟見 SETUP.md）。',
         '手機 → 電腦：私人 LINE 長按轉傳公事或截圖給機器人（支援 #緊急 標記），回到網頁按「收 LINE」寫入公司資料夾後立即清空雲端暫存（取後即焚）。',
-        '電腦 → 手機：在萬用投遞箱、任務詳情、例會報告或設定按「傳到 LINE」，即可直接推播文字回你的手機 LINE（免費方案每月 200 則主動推播，不寫入試算表留痕）。',
+        '電腦 → 手機：在萬用投遞箱、任務詳情、例會報告或設定按「傳到 LINE」，即可輸入文字或直接 Ctrl+V 貼上電腦截圖傳回手機 LINE（文字不寫入試算表；截圖暫存雲端 30 分鐘後自動刪除；免費方案每月 200 則主動推播）。',
         'GAS 網址與專屬暗號只存在這個瀏覽器本機，絕對不會寫進公司 OneDrive 資料夾。'
       ]
     },
@@ -1868,21 +1869,84 @@
     $('inbox-pull-line-btn').addEventListener('click', () => handlePullLine(false));
     $('settings-pull-line-btn').addEventListener('click', () => handlePullLine(false));
     $('inbox-send-line-btn').addEventListener('click', () => {
-      openLineSendModal(($('inbox-text').value || '').trim());
+      openLineSendModal(($('inbox-text').value || '').trim(), pendingInboxImage);
     });
     $('report-send-line-btn').addEventListener('click', () => {
-      openLineSendModal(getPlainReportText());
+      openLineSendModal(getPlainReportText(), '');
     });
     $('settings-send-line-btn').addEventListener('click', () => {
-      openLineSendModal('');
+      openLineSendModal('', '');
     });
     $('task-send-line-btn').addEventListener('click', () => {
+      const id = $('task-id').value;
+      const task = state.tasks.find((t) => t.id === id);
       const draft = ($('task-ai-draft').value || '').trim();
       const title = ($('task-title').value || '').trim();
       const summary = ($('task-summary').value || '').trim();
       const fallback = [title, summary].filter(Boolean).join('\n');
-      openLineSendModal(draft || fallback);
+      openLineSendModal(draft || fallback, (task && task.imageDataUrl) || '');
     });
+    $('line-send-image-btn').addEventListener('click', () => $('line-send-file-input').click());
+    $('line-send-file-input').addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        const compressed = await compressImageFile(file);
+        setLineSendImage(compressed);
+        showToast('已附加截圖，按「立即傳送」即可送到手機 LINE', 'success');
+      } catch (err) {
+        showToast((err && err.message) || '圖片讀取失敗', 'error');
+      }
+      e.target.value = '';
+    });
+    $('line-send-remove-img-btn').addEventListener('click', () => setLineSendImage(''));
+    $('line-send-preview-img').addEventListener('click', () => {
+      if (pendingLineSendImage) openLightbox(pendingLineSendImage);
+    });
+    const lineSendDialog = $('line-send-dialog');
+    if (lineSendDialog) {
+      lineSendDialog.addEventListener('paste', async (e) => {
+        const items = e.clipboardData && e.clipboardData.items;
+        if (!items) return;
+        for (const item of items) {
+          if (item.type && item.type.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (file) {
+              e.preventDefault();
+              try {
+                const compressed = await compressImageFile(file);
+                setLineSendImage(compressed);
+                showToast('已貼上截圖！', 'success');
+              } catch (err) {
+                showToast('貼上截圖失敗', 'error');
+              }
+            }
+            break;
+          }
+        }
+      });
+      lineSendDialog.addEventListener('dragover', (e) => {
+        if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+          e.preventDefault();
+          lineSendDialog.classList.add('drag-over');
+        }
+      });
+      lineSendDialog.addEventListener('dragleave', () => lineSendDialog.classList.remove('drag-over'));
+      lineSendDialog.addEventListener('drop', async (e) => {
+        lineSendDialog.classList.remove('drag-over');
+        const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (file && file.type.startsWith('image/')) {
+          e.preventDefault();
+          try {
+            const compressed = await compressImageFile(file);
+            setLineSendImage(compressed);
+            showToast('已放入截圖！', 'success');
+          } catch (err) {
+            showToast('讀取圖片失敗', 'error');
+          }
+        }
+      });
+    }
     $('line-send-text').addEventListener('input', (e) => {
       const counter = $('line-send-count');
       if (counter) counter.textContent = (e.target.value || '').length + ' / 4500';
@@ -2083,7 +2147,22 @@
     showToast('已完成潤飾', 'success');
   }
 
-  function openLineSendModal(initialText) {
+  function setLineSendImage(dataUrl) {
+    pendingLineSendImage = dataUrl || '';
+    const strip = $('line-send-image-preview');
+    const img = $('line-send-preview-img');
+    if (strip && img) {
+      if (pendingLineSendImage) {
+        img.src = pendingLineSendImage;
+        strip.hidden = false;
+      } else {
+        img.src = '';
+        strip.hidden = true;
+      }
+    }
+  }
+
+  function openLineSendModal(initialText, initialImageDataUrl) {
     if (!LS || !LS.isConfigured(state.settings)) {
       showToast('請先到「設定 → LINE 收件橋接」完成設定', 'error');
       return;
@@ -2093,6 +2172,7 @@
     const text = String(initialText || '');
     if (ta) ta.value = text;
     if (counter) counter.textContent = text.length + ' / 4500';
+    setLineSendImage(initialImageDataUrl || '');
     openOverlay('line-send-modal');
     setTimeout(() => {
       if (ta) ta.focus();
@@ -2107,8 +2187,8 @@
     const ta = $('line-send-text');
     const btn = $('line-send-submit-btn');
     const text = ta ? ta.value.trim() : '';
-    if (!text) {
-      showToast('請先輸入要傳送的內容', 'error');
+    if (!text && !pendingLineSendImage) {
+      showToast('請先輸入文字或貼上截圖', 'error');
       if (ta) ta.focus();
       return;
     }
@@ -2117,11 +2197,12 @@
       btn.textContent = '傳送中…';
     }
     try {
-      const res = await LS.pushMessage(state.settings, text);
+      const res = await LS.pushMessage(state.settings, text, pendingLineSendImage);
       if (res && res.ok) {
         if (ta) ta.value = '';
         const counter = $('line-send-count');
         if (counter) counter.textContent = '0 / 4500';
+        setLineSendImage('');
         closeOverlay('line-send-modal');
         showToast(res.message || '已傳送到你的手機 LINE！', 'success');
       } else {
