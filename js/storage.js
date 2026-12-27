@@ -251,7 +251,8 @@
         model: 'gemini-2.5-flash',
         aiMode: 'auto',
         lineGasUrl: '',
-        lineGasToken: ''
+        lineGasToken: '',
+        theme: 'dark'
       }
     };
   }

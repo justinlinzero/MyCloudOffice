@@ -227,6 +227,34 @@
     }
   }
 
+  function applyTheme(theme, options) {
+    const opts = options || {};
+    const nextTheme = theme === 'light' ? 'light' : 'dark';
+    if (nextTheme === 'light') {
+      document.documentElement.setAttribute('data-theme', 'light');
+    } else {
+      document.documentElement.removeAttribute('data-theme');
+    }
+    const meta = $('meta-theme-color');
+    if (meta) meta.setAttribute('content', nextTheme === 'light' ? '#F6F8FB' : '#0B1120');
+    const btn = $('theme-toggle-btn');
+    if (btn) {
+      btn.textContent = nextTheme === 'light' ? '☾' : '☀';
+      btn.title = nextTheme === 'light' ? '切換深色模式' : '切換淺色模式';
+      btn.setAttribute('aria-label', nextTheme === 'light' ? '切換深色模式' : '切換淺色模式');
+    }
+    try {
+      localStorage.setItem('mco_theme', nextTheme);
+    } catch (err) {
+      // Ignore storage errors
+    }
+    if (!state.settings) state.settings = {};
+    state.settings.theme = nextTheme;
+    if (opts.save) {
+      S.saveState(state);
+    }
+  }
+
   function isClaudeMode() {
     return Boolean(state.settings && state.settings.aiMode === 'claude_code');
   }
@@ -1394,6 +1422,16 @@
       switchTab('today');
     });
 
+    const themeToggleBtn = $('theme-toggle-btn');
+    if (themeToggleBtn) {
+      themeToggleBtn.addEventListener('click', () => {
+        const current = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
+        const next = current === 'light' ? 'dark' : 'light';
+        applyTheme(next, { save: true });
+        showToast(next === 'light' ? '已切換為淺色模式' : '已切換為深色模式');
+      });
+    }
+
     // Primary nav tabs (desktop & mobile)
     document.querySelectorAll('.nav-tab, .mobile-nav-tab').forEach((btn) => {
       btn.addEventListener('click', () => switchTab(btn.dataset.tab));
@@ -1950,7 +1988,9 @@
     });
 
     $('reset-demo-btn').addEventListener('click', () => {
+      const currentTheme = (state.settings && state.settings.theme) || (document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark');
       state = S.resetDemoData();
+      applyTheme(currentTheme, { save: true });
       boardProjectFilter = 'all';
       boardSearch = '';
       $('board-search').value = '';
@@ -2255,6 +2295,13 @@
   }
 
   async function init() {
+    let savedTheme = 'dark';
+    try {
+      savedTheme = (state.settings && state.settings.theme) || localStorage.getItem('mco_theme') || 'dark';
+    } catch (err) {
+      savedTheme = (state.settings && state.settings.theme) || 'dark';
+    }
+    applyTheme(savedTheme);
     try {
       history.replaceState({ type: 'tab', tab: 'today' }, '');
     } catch (err) {

@@ -1,6 +1,6 @@
 # MyCloudOffice
 
-**MyCloudOffice** 是一款公私分明、人機協作的個人雲端辦公室 PWA 網頁 App（目前為 **V2.2 本機資料夾同步 ＋ Claude Code 協作 ＋ LINE 即時提醒版**）。不需安裝 Node.js 或任何建置工具，網頁只是乾淨的操作面板，工作資料可全部留在公司本機同步的 **OneDrive 資料夾** 中。
+**MyCloudOffice** 是一款公私分明、人機協作的個人雲端辦公室 PWA 網頁 App（目前為 **V2.3 深色護眼主題 ＋ 本機資料夾同步 ＋ Claude Code 協作 ＋ LINE 即時提醒版**）。預設採用低眩光深色系，並支援頂部一鍵切換深／淺色。不需安裝 Node.js 或任何建置工具，網頁只是乾淨的操作面板，工作資料可全部留在公司本機同步的 **OneDrive 資料夾** 中。
 
 ---
 
@@ -46,8 +46,8 @@
 
 ## 檔案結構
 
-- `index.html`、`styles.css`：主頁面、彈窗與響應式淺色樣式。
-- `manifest.json`、`icon.svg`、`sw.js`：PWA 設定與離線快取（`mycloudoffice-v2.2`）。
+- `index.html`、`styles.css`：主頁面、彈窗、響應式預設深色樣式與深／淺色一鍵切換（頂部 `☀` / `☾` 按鈕）。
+- `manifest.json`、`icon.svg`、`sw.js`：PWA 設定與離線快取（`mycloudoffice-v2.3`）。
 - `js/storage.js`：本機 `localStorage` 儲存、示範資料、JSON 備份還原與 Markdown 脈絡打包。
 - `js/ai.js`：雙引擎 AI 核心（預設免金鑰內建試玩引擎＋可選接上 Gemini API）。
 - `js/folderSync.js`：File System Access API 本機資料夾雙向同步、`inbox/` 解析歸檔與 `CLAUDE.md` / `AI_QUEUE.md` 產生器。
