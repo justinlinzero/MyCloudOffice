@@ -1,6 +1,6 @@
 # MyCloudOffice
 
-**MyCloudOffice** 是一款公私分明、人機協作的個人雲端辦公室 PWA 網頁 App（目前為 **V2.1 本機資料夾同步 ＋ Claude Code 協作 ＋ LINE 收件橋接版**）。不需安裝 Node.js 或任何建置工具，網頁只是乾淨的操作面板，工作資料可全部留在公司本機同步的 **OneDrive 資料夾** 中。
+**MyCloudOffice** 是一款公私分明、人機協作的個人雲端辦公室 PWA 網頁 App（目前為 **V2.2 本機資料夾同步 ＋ Claude Code 協作 ＋ LINE 即時提醒版**）。不需安裝 Node.js 或任何建置工具，網頁只是乾淨的操作面板，工作資料可全部留在公司本機同步的 **OneDrive 資料夾** 中。
 
 ---
 
@@ -20,7 +20,7 @@
 - 在「工作專用 Google 帳號」部署 **`integrations/line-gas/Code.gs`**（詳細 5 分鐘圖解步驟見 **`integrations/line-gas/SETUP.md`**）。
 - 手機私人 LINE 收到公事時，**長按轉傳**給自己專屬的免費 LINE 官方帳號（支援文字、截圖與 **`#緊急`** 標記）。
 - 支援管理小指令：**`/綁定 你的暗號`**（鎖定本人 ID）、**`/狀態`**（查詢待收數量）、**`/清空`**（立即銷毀暫存）。
-- 回到 `MyCloudOffice` 按 **收 LINE** 且確認寫入本機 / OneDrive 成功後，會自動刪除雲端暫存（**取後即焚**）。
+- 回到 `MyCloudOffice` 會**每 45 秒及切回視窗時自動偵測**新訊息（**收 LINE** 按鈕與 **今日** 分頁會亮起紅色數字提醒）；按下 **收 LINE** 且確認寫入本機 / OneDrive 成功後，會自動刪除雲端暫存（**取後即焚**）。
 
 ---
 
@@ -47,7 +47,7 @@
 ## 檔案結構
 
 - `index.html`、`styles.css`：主頁面、彈窗與響應式淺色樣式。
-- `manifest.json`、`icon.svg`、`sw.js`：PWA 設定與離線快取（`mycloudoffice-v2.1`）。
+- `manifest.json`、`icon.svg`、`sw.js`：PWA 設定與離線快取（`mycloudoffice-v2.2`）。
 - `js/storage.js`：本機 `localStorage` 儲存、示範資料、JSON 備份還原與 Markdown 脈絡打包。
 - `js/ai.js`：雙引擎 AI 核心（預設免金鑰內建試玩引擎＋可選接上 Gemini API）。
 - `js/folderSync.js`：File System Access API 本機資料夾雙向同步、`inbox/` 解析歸檔與 `CLAUDE.md` / `AI_QUEUE.md` 產生器。

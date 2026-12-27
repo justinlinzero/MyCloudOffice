@@ -22,6 +22,10 @@
   let folderHasUpdates = false;
   let folderSaveTimer = null;
   let isSyncingFolder = false;
+  let linePendingCount = 0;
+  let lastLinePingAt = 0;
+  let isPingingLine = false;
+  let linePollTimer = null;
 
   const HELP_CONTENT = {
     briefing: {
@@ -404,13 +408,15 @@
   /* ==================== Badges & Engine Status ==================== */
   function updateGlobalBadges() {
     const proposalCount = (state.proposals || []).length;
+    const pendingLine = (LS && LS.isConfigured(state.settings)) ? linePendingCount : 0;
+    const todayTotal = proposalCount + pendingLine;
     const reviewCount = (state.tasks || []).filter((t) => t.status === 'review').length;
 
     ['badge-today-desktop', 'badge-today-mobile'].forEach((id) => {
       const el = $(id);
       if (!el) return;
-      el.hidden = proposalCount === 0;
-      el.textContent = String(proposalCount);
+      el.hidden = todayTotal === 0;
+      el.textContent = String(todayTotal);
     });
 
     ['badge-board-desktop', 'badge-board-mobile'].forEach((id) => {
@@ -455,15 +461,63 @@
   function updateLineSyncUI() {
     if (!LS) return;
     const configured = LS.isConfigured(state.settings);
+    const hasPending = configured && linePendingCount > 0;
     const pullBtn = $('inbox-pull-line-btn');
     const settingsPullBtn = $('settings-pull-line-btn');
+    const inboxBadge = $('inbox-line-badge');
+    const settingsBadge = $('settings-line-badge');
     const tag = $('line-settings-tag');
-    if (pullBtn) pullBtn.hidden = !configured;
-    if (settingsPullBtn) settingsPullBtn.hidden = !configured;
+
+    if (pullBtn) {
+      pullBtn.hidden = !configured;
+      pullBtn.classList.toggle('btn-line-alert', hasPending);
+    }
+    if (settingsPullBtn) {
+      settingsPullBtn.hidden = !configured;
+      settingsPullBtn.classList.toggle('btn-line-alert', hasPending);
+    }
+    if (inboxBadge) {
+      inboxBadge.hidden = !hasPending;
+      inboxBadge.textContent = String(linePendingCount);
+    }
+    if (settingsBadge) {
+      settingsBadge.hidden = !hasPending;
+      settingsBadge.textContent = String(linePendingCount);
+    }
     if (tag) {
-      tag.textContent = configured ? '已啟用' : '未設定';
       tag.classList.remove('live', 'warn', 'claude');
-      if (configured) tag.classList.add('live');
+      if (hasPending) {
+        tag.textContent = '待收 ' + linePendingCount + ' 則';
+        tag.classList.add('warn');
+      } else if (configured) {
+        tag.textContent = '已啟用';
+        tag.classList.add('live');
+      } else {
+        tag.textContent = '未設定';
+      }
+    }
+  }
+
+  async function refreshLinePending(opts) {
+    const options = opts || {};
+    if (!LS || !LS.isConfigured(state.settings) || isPingingLine) return;
+    const now = Date.now();
+    if (!options.force && lastLinePingAt && now - lastLinePingAt < 10000) return;
+
+    isPingingLine = true;
+    lastLinePingAt = now;
+    try {
+      const res = await LS.checkPending(state.settings);
+      if (res && res.ok) {
+        const prev = linePendingCount;
+        linePendingCount = Number(res.pendingCount || 0);
+        updateGlobalBadges();
+        if (options.notifyOnIncrease && linePendingCount > prev) {
+          showToast('📩 LINE 有 ' + linePendingCount + ' 則新訊息，點「收 LINE」即可匯入');
+        }
+      }
+    } finally {
+      isPingingLine = false;
     }
   }
 
@@ -1773,17 +1827,25 @@
       state.settings.lineGasUrl = url;
       state.settings.lineGasToken = token;
       persist();
-      updateLineSyncUI();
-      showToast(LS && LS.isConfigured(state.settings) ? '已啟用 LINE 收件橋接' : '已儲存 LINE 設定（目前未啟用）', 'success');
+      if (LS && LS.isConfigured(state.settings)) {
+        updateGlobalBadges();
+        refreshLinePending({ force: true, notifyOnIncrease: false });
+        showToast('已啟用 LINE 收件橋接', 'success');
+      } else {
+        linePendingCount = 0;
+        updateGlobalBadges();
+        showToast('已儲存 LINE 設定（目前未啟用）', 'success');
+      }
     });
     $('clear-line-settings-btn').addEventListener('click', () => {
       state.settings.lineGasUrl = '';
       state.settings.lineGasToken = '';
+      linePendingCount = 0;
       $('line-gas-url').value = '';
       $('line-gas-token').value = '';
       $('line-test-result').hidden = true;
       persist();
-      updateLineSyncUI();
+      updateGlobalBadges();
       showToast('已清除 LINE 收件橋接設定');
     });
     $('test-line-btn').addEventListener('click', async () => {
@@ -1954,14 +2016,12 @@
     }
     const inboxBtn = $('inbox-pull-line-btn');
     const settingsBtn = $('settings-pull-line-btn');
-    if (inboxBtn) {
-      inboxBtn.disabled = true;
-      inboxBtn.textContent = '收取中…';
-    }
-    if (settingsBtn) {
-      settingsBtn.disabled = true;
-      settingsBtn.textContent = '收取中…';
-    }
+    const inboxLabel = inboxBtn ? inboxBtn.querySelector('.btn-label') : null;
+    const settingsLabel = settingsBtn ? settingsBtn.querySelector('.btn-label') : null;
+    if (inboxBtn) inboxBtn.disabled = true;
+    if (settingsBtn) settingsBtn.disabled = true;
+    if (inboxLabel) inboxLabel.textContent = '收取中…';
+    if (settingsLabel) settingsLabel.textContent = '收取中…';
 
     try {
       const res = await LS.pullMessages(state.settings);
@@ -1971,6 +2031,8 @@
       }
       const items = res.items || [];
       if (items.length === 0) {
+        linePendingCount = 0;
+        updateGlobalBadges();
         if (!isSilent) showToast('目前沒有待收的 LINE 訊息');
         return;
       }
@@ -2050,6 +2112,8 @@
       if (safeToAck && ackIds.length > 0) {
         const ackRes = await LS.ackMessages(state.settings, ackIds);
         if (ackRes.ok) {
+          linePendingCount = 0;
+          updateGlobalBadges();
           showToast('已收進 ' + newProposals.length + ' 則 LINE 訊息（雲端暫存已清空）', 'success');
         } else {
           showToast('已收進 ' + newProposals.length + ' 則 LINE 訊息（雲端清除稍後再試）', 'success');
@@ -2058,14 +2122,10 @@
         showToast('已收進 ' + newProposals.length + ' 則 LINE 訊息', 'success');
       }
     } finally {
-      if (inboxBtn) {
-        inboxBtn.disabled = false;
-        inboxBtn.textContent = '收 LINE';
-      }
-      if (settingsBtn) {
-        settingsBtn.disabled = false;
-        settingsBtn.textContent = '立即收取';
-      }
+      if (inboxBtn) inboxBtn.disabled = false;
+      if (settingsBtn) settingsBtn.disabled = false;
+      if (inboxLabel) inboxLabel.textContent = '收 LINE';
+      if (settingsLabel) settingsLabel.textContent = '立即收取';
     }
   }
 
@@ -2169,6 +2229,9 @@
   }
 
   async function checkFolderUpdatesOnFocus() {
+    if (LS && LS.isConfigured(state.settings)) {
+      refreshLinePending({ notifyOnIncrease: true });
+    }
     if (!FS || !FS.isConnected() || isSyncingFolder) return;
     const diff = await FS.checkExternalChanges();
     if (!diff.stateChanged && diff.inboxCount === 0) return;
@@ -2207,6 +2270,16 @@
       if (st.permissionState === 'connected') {
         await handleSyncFolder(true);
       }
+    }
+
+    if (LS) {
+      refreshLinePending({ force: true, notifyOnIncrease: false });
+      if (linePollTimer) clearInterval(linePollTimer);
+      linePollTimer = setInterval(() => {
+        if (!document.hidden && LS.isConfigured(state.settings)) {
+          refreshLinePending({ notifyOnIncrease: true });
+        }
+      }, 45000);
     }
   }
 

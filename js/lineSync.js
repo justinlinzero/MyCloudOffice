@@ -133,10 +133,32 @@
     });
   }
 
+  async function checkPending(settings) {
+    if (!isConfigured(settings)) {
+      return { ok: false, pendingCount: 0 };
+    }
+    try {
+      const data = await fetchGasJson(buildUrl(settings.lineGasUrl, {
+        action: 'ping',
+        token: String(settings.lineGasToken || '').trim()
+      }));
+      if (!data || !data.ok) {
+        return { ok: false, pendingCount: 0 };
+      }
+      return {
+        ok: true,
+        pendingCount: Number(data.pendingCount || 0)
+      };
+    } catch (err) {
+      return { ok: false, pendingCount: 0 };
+    }
+  }
+
   window.MCO.LineSync = {
     isConfigured,
     normalizeUrl,
     testConnection,
+    checkPending,
     pullMessages,
     ackMessages,
     compressDataUrl

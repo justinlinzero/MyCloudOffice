@@ -70,7 +70,10 @@
               <button type="button" class="help-btn" data-help="inbox" aria-label="萬用投遞箱說明">?</button>
             </div>
             <div class="btn-row-compact">
-              <button type="button" class="btn btn-soft btn-sm" id="inbox-pull-line-btn" hidden>收 LINE</button>
+              <button type="button" class="btn btn-soft btn-sm" id="inbox-pull-line-btn" hidden>
+                <span class="btn-label">收 LINE</span>
+                <span class="inline-badge" id="inbox-line-badge" hidden>0</span>
+              </button>
               <button type="button" class="btn btn-soft btn-sm" id="inbox-sync-folder-btn" hidden>同步收件匣</button>
             </div>
           </div>
@@ -303,7 +306,10 @@
           <div class="btn-row">
             <button type="button" class="btn btn-primary" id="save-line-settings-btn">儲存設定</button>
             <button type="button" class="btn btn-secondary" id="test-line-btn">測試連線</button>
-            <button type="button" class="btn btn-soft" id="settings-pull-line-btn" hidden>立即收取</button>
+            <button type="button" class="btn btn-soft" id="settings-pull-line-btn" hidden>
+              <span class="btn-label">立即收取</span>
+              <span class="inline-badge" id="settings-line-badge" hidden>0</span>
+            </button>
             <button type="button" class="btn btn-ghost" id="clear-line-settings-btn">清除設定</button>
           </div>
           <div id="line-test-result" class="test-result" style="margin-top: 12px;" hidden></div>
