@@ -178,6 +178,8 @@
           <button type="button" class="pill" data-worklog-filter="month">本月</button>
           <button type="button" class="pill" data-worklog-filter="all">全部</button>
           <button type="button" class="pill" data-worklog-filter="#異常">#異常</button>
+          <button type="button" class="pill" data-worklog-filter="#成果">#成果</button>
+          <button type="button" class="pill" data-worklog-filter="#決策">#決策</button>
           <button type="button" class="pill" data-worklog-filter="#待確認">#待確認</button>
         </div>
         <div id="worklogs-list" class="worklogs-list"></div>
@@ -221,6 +223,7 @@
             <div class="report-mode-switch" role="group" aria-label="報告模式">
               <button type="button" class="pill active" id="report-mode-daily" data-report-mode="daily">今日日報</button>
               <button type="button" class="pill" id="report-mode-weekly" data-report-mode="weekly">例會週報</button>
+              <button type="button" class="pill" id="report-mode-review" data-report-mode="review">考核回顧</button>
             </div>
           </div>
 
@@ -239,6 +242,15 @@
               <option value="all">全部專案</option>
             </select>
             <button type="button" class="btn btn-primary" id="generate-report-btn">產生報告</button>
+          </div>
+
+          <div class="report-filters" id="report-review-controls" hidden>
+            <select id="review-range" class="select-input" aria-label="回顧範圍">
+              <option value="month">本月</option>
+              <option value="quarter">近三個月</option>
+              <option value="all">全部紀錄</option>
+            </select>
+            <button type="button" class="btn btn-primary" id="generate-review-btn">產生回顧</button>
           </div>
         </div>
 
@@ -260,6 +272,20 @@
           class="report-textarea daily-report-textarea"
           rows="12"
           placeholder="點「產生日報」自動彙整今日原稿日誌..."
+        ></textarea>
+      </article>
+
+      <article class="card report-daily-panel" id="report-review-panel" hidden>
+        <div class="report-block-head">
+          <h2 class="block-title">考核與防呆素材</h2>
+          <span class="field-note" id="review-metrics-hint">自動彙整 #成果、#異常、#決策 與已完成任務</span>
+        </div>
+        <div class="review-stats-row" id="review-stats-row"></div>
+        <textarea
+          id="review-report-text"
+          class="report-textarea daily-report-textarea"
+          rows="14"
+          placeholder="點「產生回顧」自動彙整本月／近三個月的成果與異常防呆紀錄..."
         ></textarea>
       </article>
 
@@ -463,7 +489,14 @@
             <div class="title-group">
               <h2 class="section-title">資料備份</h2>
             </div>
-            <span class="field-note">目前為快速試玩版，資料保存在本機瀏覽器。</span>
+            <span class="status-tag" id="storage-usage-tag">容量計算中</span>
+          </div>
+
+          <div class="storage-meter-wrap" id="storage-meter-wrap">
+            <div class="storage-meter-bar">
+              <div class="storage-meter-fill" id="storage-meter-fill" style="width: 0%;"></div>
+            </div>
+            <span class="field-note" id="storage-usage-note">目前為快速試玩版，資料保存在本機瀏覽器。</span>
           </div>
 
           <div class="btn-row">
@@ -616,6 +649,54 @@
           <button type="button" class="btn btn-ghost" data-close-modal="task-modal">取消</button>
           <button type="button" class="btn btn-primary" id="task-save-btn">儲存</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 彈窗：編輯原稿日誌 -->
+  <div class="modal-backdrop" id="worklog-modal" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="worklog-modal-title">
+      <div class="modal-head">
+        <h2 class="modal-title" id="worklog-modal-title">編輯原稿</h2>
+        <button type="button" class="icon-close-btn" data-close-modal="worklog-modal" aria-label="關閉">×</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="worklog-edit-id">
+        <div class="form-grid-2">
+          <label class="field">
+            <span class="field-label">日期</span>
+            <input type="date" id="worklog-edit-date" class="text-input">
+          </label>
+          <label class="field">
+            <span class="field-label">時間</span>
+            <input type="time" id="worklog-edit-time" class="text-input">
+          </label>
+        </div>
+        <div class="form-grid-2">
+          <label class="field">
+            <span class="field-label">設備／專案</span>
+            <input type="text" id="worklog-edit-project" class="text-input" list="project-datalist" placeholder="例如：老化機">
+          </label>
+          <label class="field">
+            <span class="field-label">來源</span>
+            <select id="worklog-edit-source" class="select-input">
+              <option value="LINE">LINE</option>
+              <option value="Teams">Teams</option>
+              <option value="Outlook">Outlook</option>
+              <option value="口述">口述</option>
+              <option value="共用資料夾">共用資料夾</option>
+              <option value="手動">手動</option>
+            </select>
+          </label>
+        </div>
+        <label class="field">
+          <span class="field-label">原稿內容（含 #標籤）</span>
+          <textarea id="worklog-edit-text" class="text-area-sm" rows="5" placeholder="補充數字、修改錯字或加上 #成果 #異常 #決策 #待確認"></textarea>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-close-modal="worklog-modal">取消</button>
+        <button type="button" class="btn btn-primary" id="worklog-save-btn">儲存</button>
       </div>
     </div>
   </div>

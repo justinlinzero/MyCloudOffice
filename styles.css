@@ -2033,9 +2033,72 @@ button {
   padding-top: 4px;
 }
 
+.task-card.aging-warn {
+  border-left: 4px solid var(--amber);
+}
+
+.task-card.aging-stale {
+  border-left: 4px solid var(--rose);
+}
+
+.pill.pill-alert {
+  border-color: var(--rose-border);
+  color: var(--rose);
+  background: var(--rose-soft);
+}
+
+.pill.pill-alert.active {
+  background: var(--badge-rose);
+  border-color: var(--badge-rose);
+  color: #FFFFFF;
+}
+
+.review-stats-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.review-hint-warn {
+  color: var(--amber);
+}
+
+.storage-meter-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.storage-meter-bar {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.storage-meter-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--emerald);
+  transition: width 0.25s ease, background 0.25s ease;
+}
+
+.storage-meter-fill.warn {
+  background: var(--amber);
+}
+
+.storage-meter-fill.danger {
+  background: var(--rose);
+}
+
 .report-mode-switch {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   margin-left: 6px;
 }

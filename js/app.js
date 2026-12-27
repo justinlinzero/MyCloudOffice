@@ -8,6 +8,7 @@
   let activeTab = 'today';
   let activeSource = 'LINE';
   let boardProjectFilter = 'all';
+  let boardStaleOnly = false;
   let boardSearch = '';
   let mobileStatusFilter = 'todo';
   let pendingInboxImage = '';
@@ -45,8 +46,8 @@
       title: '萬用投遞箱',
       items: [
         '先點選來源標籤（LINE / Teams / Outlook / 口述 / 共用資料夾），可順手點 #異常 / #決策 / #成果 / #待確認 快速標籤。',
-        '按「記日誌」直接原封不動存入原稿日誌（冷資料 logs/YYYY-MM.md），不強迫建看板卡片。',
-        '按「AI 整理」會同時保留原稿日誌，並產生提案卡等你確認。'
+        '按「記日誌」（或 Ctrl+Enter）原封不動存入原稿日誌（logs/YYYY-MM.md），不強迫建看板卡片。',
+        '按「AI 整理」（或 Ctrl+Shift+Enter）會同時保留原稿日誌，並產生提案卡等你確認。'
       ]
     },
     worklogs: {
@@ -77,6 +78,7 @@
       items: [
         '「今日日報」：自動抓取當日原稿日誌與任務進度，整理成 LINE 群習慣的 1 / 2 / 3 以上格式，編輯後可按「傳到 LINE」或「複製純文字」。',
         '「例會週報」：自動彙整四段式例會草稿，並支援「濃縮重點 / 改得委婉 / 補上日期」快速潤飾。',
+        '「考核回顧」：彙整平時標記的 #成果、#異常、#決策 與已完成任務，並主動提醒缺少量化數字的成果，方便試用期與年度考核。',
         '開會時可按「提詞模式」放大全螢幕照著報，或按「複製給 AI」請 Claude Code 檢查與補上量化亮點。'
       ]
     },
@@ -100,7 +102,7 @@
       title: '資料夾同步說明',
       items: [
         '用 Edge 或 Chrome 直接連結公司本機已同步的 OneDrive 資料夾，免 IT 授權、不經任何外部伺服器，所有任務資料只留在你的公司環境裡。',
-        'V2.6 採冷熱分離：state.json / BOARD.md / AI_QUEUE.md 存放此刻最新狀態；logs/YYYY-MM.md 按月自動保存 100% 原始原稿（文檔 A）。API Key 絕對不會寫入資料夾。',
+        'V2.7 採冷熱分離：state.json / BOARD.md / AI_QUEUE.md 存放此刻最新狀態；logs/YYYY-MM.md 按月自動保存 100% 原始原稿（文檔 A）。API Key 絕對不會寫入資料夾。',
         '首次連結或升級後，可點「交接指令」複製給公司版 Claude Code，請它把先前聊過的歷史進度同步回填到 logs/。',
         '可搭配微軟 Power Automate 將標記的 Outlook 信件或 Teams 訊息自動存進 inbox/，回到網頁按「同步收件匣」就會轉成待確認提案卡。'
       ]
@@ -501,6 +503,48 @@
     }
     updateFolderSyncUI();
     updateLineSyncUI();
+    updateStorageMeter();
+  }
+
+  function updateStorageMeter() {
+    if (!S || typeof S.getStorageUsage !== 'function') return;
+    const usage = S.getStorageUsage();
+    const tag = $('storage-usage-tag');
+    const fill = $('storage-meter-fill');
+    const note = $('storage-usage-note');
+    const mbStr = usage.mb.toFixed(2);
+    if (tag) {
+      tag.classList.remove('live', 'warn');
+      tag.textContent = mbStr + ' MB / 約 5 MB';
+      if (usage.percent >= 75) tag.classList.add('warn');
+      else tag.classList.add('live');
+    }
+    if (fill) {
+      fill.style.width = Math.max(2, usage.percent) + '%';
+      fill.classList.remove('warn', 'danger');
+      if (usage.percent >= 85) fill.classList.add('danger');
+      else if (usage.percent >= 65) fill.classList.add('warn');
+    }
+    if (note) {
+      if (usage.percent >= 75) {
+        note.textContent = '本機空間已用 ' + usage.percent + '%，建議先「匯出 JSON」備份並清理舊截圖附件避免無法儲存。';
+      } else {
+        note.textContent = '目前本機已用 ' + usage.percent + '%（約 ' + mbStr + ' MB）；資料保存在本機瀏覽器與已連結的 OneDrive 資料夾。';
+      }
+    }
+  }
+
+  function openWorkLogEditModal(logId) {
+    const log = (state.workLogs || []).find((x) => x.id === logId);
+    if (!log) return;
+    updateProjectDatalist();
+    $('worklog-edit-id').value = log.id;
+    $('worklog-edit-date').value = log.date || S.todayStr();
+    $('worklog-edit-time').value = log.time || S.nowTimeStr();
+    $('worklog-edit-project').value = log.project || '';
+    $('worklog-edit-source').value = log.source || '手動';
+    $('worklog-edit-text').value = log.text || '';
+    openOverlay('worklog-modal');
   }
 
   function updateLineSyncUI() {
@@ -789,6 +833,7 @@
               tagHtml +
             '</div>' +
             '<div class="worklog-actions">' +
+              '<button type="button" class="btn btn-secondary btn-sm" data-log-edit="' + esc(log.id) + '">編輯</button>' +
               '<button type="button" class="btn btn-soft btn-sm" data-log-to-task="' + esc(log.id) + '">轉任務</button>' +
               '<button type="button" class="btn btn-danger-ghost btn-sm" data-log-delete="' + esc(log.id) + '">刪除</button>' +
             '</div>' +
@@ -816,11 +861,21 @@
       boardProjectFilter = 'all';
     }
 
+    const staleWaitingCount = (state.tasks || []).filter((t) =>
+      t && t.status === 'waiting' && S.daysSince(t.waitingSince) >= 3
+    ).length;
+    if (staleWaitingCount === 0 && boardStaleOnly) {
+      boardStaleOnly = false;
+    }
+
     const filterRow = $('board-project-filters');
     if (filterRow) {
-      const btns = ['<button type="button" class="pill ' + (boardProjectFilter === 'all' ? 'active' : '') + '" data-proj-filter="all">全部專案</button>'];
+      const btns = ['<button type="button" class="pill ' + (boardProjectFilter === 'all' && !boardStaleOnly ? 'active' : '') + '" data-proj-filter="all">全部專案</button>'];
+      if (staleWaitingCount > 0) {
+        btns.push('<button type="button" class="pill pill-alert ' + (boardStaleOnly ? 'active' : '') + '" id="board-stale-filter-btn">久候 (' + staleWaitingCount + ')</button>');
+      }
       projects.forEach((p) => {
-        btns.push('<button type="button" class="pill ' + (boardProjectFilter === p ? 'active' : '') + '" data-proj-filter="' + esc(p) + '">' + esc(p) + '</button>');
+        btns.push('<button type="button" class="pill ' + (!boardStaleOnly && boardProjectFilter === p ? 'active' : '') + '" data-proj-filter="' + esc(p) + '">' + esc(p) + '</button>');
       });
       filterRow.innerHTML = btns.join('');
     }
@@ -843,6 +898,9 @@
     board.innerHTML = S.STATUS_ORDER.map((statusId) => {
       const meta = S.STATUS_META[statusId];
       const colTasks = filtered.filter((t) => t.status === statusId);
+      if (statusId === 'waiting') {
+        colTasks.sort((a, b) => S.daysSince(b.waitingSince) - S.daysSince(a.waitingSince));
+      }
       const cardsHtml = colTasks.length === 0
         ? '<div class="empty-state" style="padding:18px 12px;font-size:0.88rem;">拖曳任務至此</div>'
         : colTasks.map((t) => renderTaskCard(t, today)).join('');
@@ -867,7 +925,11 @@
   function getFilteredTasks() {
     const kw = boardSearch.trim().toLowerCase();
     return (state.tasks || []).filter((t) => {
-      if (boardProjectFilter !== 'all' && t.project !== boardProjectFilter) return false;
+      if (boardStaleOnly) {
+        if (t.status !== 'waiting' || S.daysSince(t.waitingSince) < 3) return false;
+      } else if (boardProjectFilter !== 'all' && t.project !== boardProjectFilter) {
+        return false;
+      }
       if (kw) {
         const blob = [
           t.title,
@@ -892,9 +954,18 @@
     ).join('');
 
     let waitBadge = '';
+    let agingClass = '';
     if (t.status === 'waiting') {
       const days = S.daysSince(t.waitingSince);
-      waitBadge = '<span class="tag ' + (days >= 3 ? 'tag-rose' : 'tag-teal') + '">已等 ' + days + ' 天</span>';
+      if (days >= 7) {
+        agingClass = 'aging-stale';
+        waitBadge = '<span class="tag tag-rose">已等 ' + days + ' 天</span>';
+      } else if (days >= 3) {
+        agingClass = 'aging-warn';
+        waitBadge = '<span class="tag tag-amber">已等 ' + days + ' 天</span>';
+      } else {
+        waitBadge = '<span class="tag tag-teal">已等 ' + days + ' 天</span>';
+      }
     }
 
     let prioBadge = '';
@@ -928,7 +999,7 @@
     }
 
     return (
-      '<article class="task-card ' + (isRunningAI ? 'card-ai-loading' : '') + '" draggable="true" data-task-id="' + esc(t.id) + '">' +
+      '<article class="task-card ' + (isRunningAI ? 'card-ai-loading ' : '') + agingClass + '" draggable="true" data-task-id="' + esc(t.id) + '">' +
         '<div class="task-card-tags">' +
           '<span class="tag tag-blue">' + esc(t.project || '未分類') + '</span>' +
           sourceTags +
@@ -1113,7 +1184,30 @@
 
   /* ==================== Render: Report View ==================== */
   function getReportMode() {
-    return (state.reportDraft && state.reportDraft.mode) === 'weekly' ? 'weekly' : 'daily';
+    const mode = state.reportDraft && state.reportDraft.mode;
+    if (mode === 'weekly' || mode === 'review') return mode;
+    return 'daily';
+  }
+
+  function renderReviewStats(summary) {
+    const row = $('review-stats-row');
+    const hint = $('review-metrics-hint');
+    if (row && summary) {
+      row.innerHTML =
+        '<span class="tag tag-slate">原稿 ' + summary.totalLogs + ' 筆</span>' +
+        '<span class="tag tag-emerald">成果/結案 ' + summary.achievementCount + '</span>' +
+        '<span class="tag tag-rose">異常 ' + summary.incidentCount + '</span>' +
+        '<span class="tag tag-violet">決策 ' + summary.decisionCount + '</span>';
+    }
+    if (hint && summary) {
+      if (summary.missingMetricsCount > 0) {
+        hint.classList.add('review-hint-warn');
+        hint.textContent = '提醒：有 ' + summary.missingMetricsCount + ' 筆成果未包含數字，建議補上時間 / 數量 / 良率 / 風險。';
+      } else {
+        hint.classList.remove('review-hint-warn');
+        hint.textContent = '自動彙整 #成果、#異常、#決策 與已完成任務（可直接交給 AI 潤飾）。';
+      }
+    }
   }
 
   async function renderReport() {
@@ -1122,17 +1216,23 @@
     const mode = getReportMode();
     const dailyModeBtn = $('report-mode-daily');
     const weeklyModeBtn = $('report-mode-weekly');
+    const reviewModeBtn = $('report-mode-review');
     const dailyControls = $('report-daily-controls');
     const weeklyControls = $('report-weekly-controls');
+    const reviewControls = $('report-review-controls');
     const dailyPanel = $('report-daily-panel');
     const weeklyPanel = $('report-blocks');
+    const reviewPanel = $('report-review-panel');
 
     if (dailyModeBtn) dailyModeBtn.classList.toggle('active', mode === 'daily');
     if (weeklyModeBtn) weeklyModeBtn.classList.toggle('active', mode === 'weekly');
+    if (reviewModeBtn) reviewModeBtn.classList.toggle('active', mode === 'review');
     if (dailyControls) dailyControls.hidden = mode !== 'daily';
     if (weeklyControls) weeklyControls.hidden = mode !== 'weekly';
+    if (reviewControls) reviewControls.hidden = mode !== 'review';
     if (dailyPanel) dailyPanel.hidden = mode !== 'daily';
     if (weeklyPanel) weeklyPanel.hidden = mode !== 'weekly';
+    if (reviewPanel) reviewPanel.hidden = mode !== 'review';
 
     if (mode === 'daily') {
       const dateInput = $('daily-report-date');
@@ -1144,6 +1244,20 @@
       }
       const dailyTa = $('daily-report-text');
       if (dailyTa) dailyTa.value = state.reportDraft.dailyText || '';
+      return;
+    }
+
+    if (mode === 'review') {
+      const rangeSelect = $('review-range');
+      const rKey = (state.reportDraft && state.reportDraft.reviewRange) || 'quarter';
+      if (rangeSelect) rangeSelect.value = rKey;
+      const summary = S.buildReviewSummary(state, rKey);
+      renderReviewStats(summary);
+      if (!state.reportDraft.reviewText) {
+        state.reportDraft.reviewText = summary.text;
+      }
+      const reviewTa = $('review-report-text');
+      if (reviewTa) reviewTa.value = state.reportDraft.reviewText || '';
       return;
     }
 
@@ -1189,9 +1303,14 @@
 
   function getPlainReportText() {
     const r = state.reportDraft || {};
-    if (getReportMode() === 'daily') {
+    const mode = getReportMode();
+    if (mode === 'daily') {
       const dateStr = r.dailyDate || S.todayStr();
       return r.dailyText || S.buildDailyReportText(state, dateStr);
+    }
+    if (mode === 'review') {
+      const rKey = r.reviewRange || 'quarter';
+      return r.reviewText || S.buildReviewSummary(state, rKey).text;
     }
     return [
       '【MyCloudOffice 例會報告】（' + S.todayStr() + '）',
@@ -1219,6 +1338,12 @@
       const dateStr = r.dailyDate || S.todayStr();
       const text = r.dailyText || S.buildDailyReportText(state, dateStr);
       content.innerHTML = '<div class="tp-section"><h2>今日日報（' + esc(dateStr) + '）</h2><p>' + esc(text) + '</p></div>';
+      return;
+    }
+    if (getReportMode() === 'review') {
+      const rKey = r.reviewRange || 'quarter';
+      const text = r.reviewText || S.buildReviewSummary(state, rKey).text;
+      content.innerHTML = '<div class="tp-section"><h2>考核回顧／防呆素材</h2><p>' + esc(text) + '</p></div>';
       return;
     }
     content.innerHTML =
@@ -1257,6 +1382,48 @@
     if (lineTokenEl) lineTokenEl.value = state.settings.lineGasToken || '';
     updateFolderSyncUI();
     updateLineSyncUI();
+    updateStorageMeter();
+  }
+
+  function updateStorageMeter() {
+    if (!S || typeof S.getStorageUsage !== 'function') return;
+    const usage = S.getStorageUsage();
+    const tag = $('storage-usage-tag');
+    const fill = $('storage-meter-fill');
+    const note = $('storage-usage-note');
+    const mbStr = usage.mb.toFixed(2);
+    if (tag) {
+      tag.classList.remove('live', 'warn');
+      tag.textContent = mbStr + ' MB / 約 5 MB';
+      if (usage.percent >= 75) tag.classList.add('warn');
+      else tag.classList.add('live');
+    }
+    if (fill) {
+      fill.style.width = Math.max(2, usage.percent) + '%';
+      fill.classList.remove('warn', 'danger');
+      if (usage.percent >= 85) fill.classList.add('danger');
+      else if (usage.percent >= 65) fill.classList.add('warn');
+    }
+    if (note) {
+      if (usage.percent >= 75) {
+        note.textContent = '本機空間已用 ' + usage.percent + '%，建議先「匯出 JSON」備份並清理舊截圖附件避免無法儲存。';
+      } else {
+        note.textContent = '目前本機已用 ' + usage.percent + '%（約 ' + mbStr + ' MB）；資料保存在本機瀏覽器與已連結的 OneDrive 資料夾。';
+      }
+    }
+  }
+
+  function openWorkLogEditModal(logId) {
+    const log = (state.workLogs || []).find((x) => x.id === logId);
+    if (!log) return;
+    updateProjectDatalist();
+    $('worklog-edit-id').value = log.id;
+    $('worklog-edit-date').value = log.date || S.todayStr();
+    $('worklog-edit-time').value = log.time || S.nowTimeStr();
+    $('worklog-edit-project').value = log.project || '';
+    $('worklog-edit-source').value = log.source || '手動';
+    $('worklog-edit-text').value = log.text || '';
+    openOverlay('worklog-modal');
   }
 
   /* ==================== Modals ==================== */
@@ -1688,8 +1855,19 @@
         return;
       }
 
+      const staleBtn = e.target.closest('#board-stale-filter-btn');
+      if (staleBtn) {
+        boardStaleOnly = !boardStaleOnly;
+        if (boardStaleOnly) {
+          mobileStatusFilter = 'waiting';
+        }
+        renderBoard();
+        return;
+      }
+
       const projBtn = e.target.closest('[data-proj-filter]');
       if (projBtn) {
+        boardStaleOnly = false;
         boardProjectFilter = projBtn.dataset.projFilter;
         renderBoard();
         return;
@@ -1757,6 +1935,12 @@
         return;
       }
 
+      const logEditBtn = e.target.closest('[data-log-edit]');
+      if (logEditBtn) {
+        openWorkLogEditModal(logEditBtn.dataset.logEdit);
+        return;
+      }
+
       const logToTaskBtn = e.target.closest('[data-log-to-task]');
       if (logToTaskBtn) {
         const log = (state.workLogs || []).find((x) => x.id === logToTaskBtn.dataset.logToTask);
@@ -1783,7 +1967,8 @@
 
       const reportModeBtn = e.target.closest('[data-report-mode]');
       if (reportModeBtn) {
-        const nextMode = reportModeBtn.dataset.reportMode === 'weekly' ? 'weekly' : 'daily';
+        const rawMode = reportModeBtn.dataset.reportMode;
+        const nextMode = (rawMode === 'weekly' || rawMode === 'review') ? rawMode : 'daily';
         state.reportDraft.mode = nextMode;
         persist();
         renderReport();
@@ -1893,6 +2078,48 @@
         worklogSearch = e.target.value;
         worklogShowAll = false;
         renderWorkLogs();
+      });
+    }
+
+    const inboxTextEl = $('inbox-text');
+    if (inboxTextEl) {
+      inboxTextEl.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          if (e.shiftKey) {
+            const parseBtn = $('inbox-parse-btn');
+            if (parseBtn && !parseBtn.disabled) parseBtn.click();
+          } else {
+            const logBtn = $('inbox-log-btn');
+            if (logBtn) logBtn.click();
+          }
+        }
+      });
+    }
+
+    const worklogSaveBtn = $('worklog-save-btn');
+    if (worklogSaveBtn) {
+      worklogSaveBtn.addEventListener('click', () => {
+        const id = $('worklog-edit-id').value;
+        const log = (state.workLogs || []).find((x) => x.id === id);
+        if (!log) return;
+        const nextText = $('worklog-edit-text').value.trim();
+        if (!nextText && !log.imageDataUrl) {
+          showToast('原稿內容不可為空', 'error');
+          $('worklog-edit-text').focus();
+          return;
+        }
+        log.date = $('worklog-edit-date').value || log.date || S.todayStr();
+        log.time = $('worklog-edit-time').value || log.time || S.nowTimeStr();
+        log.source = $('worklog-edit-source').value || log.source || '手動';
+        log.text = nextText;
+        log.tags = S.extractTagsFromText(nextText);
+        const manualProj = $('worklog-edit-project').value.trim();
+        log.project = manualProj || S.detectProjectFromText(nextText, S.getProjects(state));
+        persist();
+        closeOverlay('worklog-modal');
+        renderWorkLogs();
+        showToast('已更新原稿日誌', 'success');
       });
     }
 
@@ -2071,6 +2298,42 @@
       });
     }
 
+    const reviewTextEl = $('review-report-text');
+    if (reviewTextEl) {
+      reviewTextEl.addEventListener('input', (e) => {
+        state.reportDraft.reviewText = e.target.value;
+        state.reportDraft.updatedAt = new Date().toISOString();
+        persist();
+      });
+    }
+    const reviewRangeEl = $('review-range');
+    if (reviewRangeEl) {
+      reviewRangeEl.addEventListener('change', (e) => {
+        const nextRange = e.target.value || 'quarter';
+        state.reportDraft.reviewRange = nextRange;
+        const summary = S.buildReviewSummary(state, nextRange);
+        state.reportDraft.reviewText = summary.text;
+        state.reportDraft.updatedAt = new Date().toISOString();
+        persist();
+        renderReviewStats(summary);
+        if (reviewTextEl) reviewTextEl.value = summary.text;
+      });
+    }
+    const genReviewBtn = $('generate-review-btn');
+    if (genReviewBtn) {
+      genReviewBtn.addEventListener('click', () => {
+        const rKey = (reviewRangeEl && reviewRangeEl.value) || state.reportDraft.reviewRange || 'quarter';
+        const summary = S.buildReviewSummary(state, rKey);
+        state.reportDraft.reviewRange = rKey;
+        state.reportDraft.reviewText = summary.text;
+        state.reportDraft.updatedAt = new Date().toISOString();
+        persist();
+        renderReviewStats(summary);
+        if (reviewTextEl) reviewTextEl.value = summary.text;
+        showToast('已彙整考核回顧與防呆素材', 'success');
+      });
+    }
+
     ['done', 'inProgress', 'blocked', 'nextWeek'].forEach((key) => {
       $('report-' + key).addEventListener('input', (e) => {
         state.reportDraft[key] = e.target.value;
@@ -2114,15 +2377,24 @@
     });
 
     $('copy-report-text-btn').addEventListener('click', () => {
-      copyToClipboard(getPlainReportText(), getReportMode() === 'daily' ? '已複製今日日報' : '已複製純文字例會報告');
+      const m = getReportMode();
+      const msg = m === 'daily' ? '已複製今日日報' : (m === 'review' ? '已複製考核回顧素材' : '已複製純文字例會報告');
+      copyToClipboard(getPlainReportText(), msg);
     });
 
     $('copy-report-ai-btn').addEventListener('click', () => {
-      if (getReportMode() === 'daily') {
+      const m = getReportMode();
+      if (m === 'daily') {
         const dateStr = (state.reportDraft && state.reportDraft.dailyDate) || S.todayStr();
         copyToClipboard(
           S.buildDailyReportContextPack(state, dateStr),
           '已複製今日日報脈絡包，可貼給 AI'
+        );
+      } else if (m === 'review') {
+        const rKey = (state.reportDraft && state.reportDraft.reviewRange) || 'quarter';
+        copyToClipboard(
+          S.buildReviewContextPack(state, rKey),
+          '已複製考核回顧脈絡包，可貼給 Claude Code'
         );
       } else {
         copyToClipboard(
@@ -2310,13 +2582,10 @@
       if (!FS) return;
       copyToClipboard(FS.getClaudePrompt(), '已複製指令，請貼給公司 Claude Code');
     });
-    const handoffBtn = $('folder-copy-handoff-btn');
-    if (handoffBtn) {
-      handoffBtn.addEventListener('click', () => {
-        if (!FS || typeof FS.getClaudeHandoffPrompt !== 'function') return;
-        copyToClipboard(FS.getClaudeHandoffPrompt(), '已複製 Claude Code V2.6 交接指令');
-      });
-    }
+    $('folder-copy-handoff-btn').addEventListener('click', () => {
+      if (!FS || typeof FS.getClaudeHandoffPrompt !== 'function') return;
+      copyToClipboard(FS.getClaudeHandoffPrompt(), '已複製 Claude Code 交接指令');
+    });
     $('folder-disconnect-btn').addEventListener('click', async () => {
       if (!FS) return;
       clearTimeout(folderSaveTimer);

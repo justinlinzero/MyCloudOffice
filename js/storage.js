@@ -267,6 +267,144 @@
     return lines.join('\n');
   }
 
+  function buildReviewSummary(state, rangeKey) {
+    const mode = rangeKey === 'month' || rangeKey === 'all' ? rangeKey : 'quarter';
+    const today = todayStr();
+    const curMonth = today.slice(0, 7);
+    const maxDays = mode === 'month' ? 31 : (mode === 'quarter' ? 95 : 99999);
+    const rangeLabel = mode === 'month' ? '本月（' + curMonth + '）' : (mode === 'quarter' ? '近三個月' : '全部紀錄');
+
+    function inRange(dateStr) {
+      if (!dateStr) return mode === 'all';
+      if (mode === 'all') return true;
+      if (mode === 'month') return String(dateStr).slice(0, 7) === curMonth;
+      return daysSince(dateStr) <= maxDays;
+    }
+
+    const logs = (state && Array.isArray(state.workLogs) ? state.workLogs : [])
+      .filter((l) => l && inRange(l.date))
+      .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+
+    const doneTasks = (state && Array.isArray(state.tasks) ? state.tasks : [])
+      .filter((t) => t && t.status === 'done' && inRange(t.completedAt || String(t.updatedAt || '').slice(0, 10)));
+
+    const achievements = [];
+    const incidents = [];
+    const decisions = [];
+    const pendingVerify = [];
+    const missingMetrics = [];
+
+    logs.forEach((log) => {
+      const tags = Array.isArray(log.tags) ? log.tags : extractTagsFromText(log.text);
+      const lineBody = cleanDailyLine(log.text, log.project);
+      if (!lineBody) return;
+      const prefix = formatShortDateMD(log.date) + ' [' + (log.project || '一般') + '] ';
+      const entry = '• ' + prefix + lineBody;
+
+      if (tags.includes('成果')) {
+        achievements.push(entry);
+        if (!/\d/.test(lineBody)) {
+          missingMetrics.push(prefix + lineBody.slice(0, 32));
+        }
+      }
+      if (tags.includes('異常')) incidents.push(entry);
+      if (tags.includes('決策')) decisions.push(entry);
+      if (tags.includes('待確認')) pendingVerify.push(entry);
+    });
+
+    doneTasks.forEach((t) => {
+      const d = t.completedAt || String(t.updatedAt || '').slice(0, 10);
+      const title = String(t.title || '').trim();
+      if (!title) return;
+      if (achievements.some((a) => a.includes(title))) return;
+      const detail = t.summary ? '：' + t.summary.split(/\r?\n/)[0].slice(0, 60) : '';
+      const entry = '• ' + formatShortDateMD(d) + ' [' + (t.project || '一般') + '] ' + title + detail;
+      achievements.push(entry);
+      if (!/\d/.test(title + detail)) {
+        missingMetrics.push(formatShortDateMD(d) + ' [' + (t.project || '一般') + '] ' + title.slice(0, 32));
+      }
+    });
+
+    const lines = [
+      '【考核回顧／防呆素材】' + rangeLabel,
+      '統計：原稿 ' + logs.length + ' 筆｜成果/結案 ' + achievements.length + ' 項｜異常 ' + incidents.length + ' 項｜決策 ' + decisions.length + ' 項',
+      '',
+      '■ 成果亮點（#成果 ＋ 已完成任務）',
+      achievements.length ? achievements.join('\n') : '（此範圍尚無標記 #成果 或已完成任務）',
+      '',
+      '■ 異常與防呆沉澱（#異常）',
+      incidents.length ? incidents.join('\n') : '（此範圍尚無標記 #異常 紀錄）',
+      '',
+      '■ 關鍵決策紀錄（#決策）',
+      decisions.length ? decisions.join('\n') : '（此範圍尚無標記 #決策 紀錄）'
+    ];
+
+    if (pendingVerify.length > 0) {
+      lines.push('', '■ 仍待確認項目（#待確認）', pendingVerify.join('\n'));
+    }
+
+    return {
+      text: lines.join('\n'),
+      totalLogs: logs.length,
+      achievementCount: achievements.length,
+      incidentCount: incidents.length,
+      decisionCount: decisions.length,
+      missingMetricsCount: missingMetrics.length,
+      missingMetrics: missingMetrics.slice(0, 4)
+    };
+  }
+
+  function buildReviewContextPack(state, rangeKey) {
+    const mode = rangeKey === 'month' || rangeKey === 'all' ? rangeKey : 'quarter';
+    const rangeLabel = mode === 'month' ? '本月' : (mode === 'quarter' ? '近三個月' : '全部紀錄');
+    const summary = buildReviewSummary(state, mode);
+    const currentText = (state && state.reportDraft && state.reportDraft.reviewText) || summary.text;
+    const lines = [
+      '# MyCloudOffice 考核回顧脈絡包（' + rangeLabel + '）',
+      '',
+      '- **產生日期**：' + todayStr(),
+      '',
+      '## 彙整草稿',
+      currentText
+    ];
+    if (summary.missingMetrics.length > 0) {
+      lines.push('', '## 偵測到缺少量化數字的成果（建議追問我補充）');
+      summary.missingMetrics.forEach((m) => lines.push('- ' + m));
+    }
+    if (state && Array.isArray(state.playbook) && state.playbook.length > 0) {
+      lines.push('', '## 個人 AI 職場手冊');
+      state.playbook.forEach((rule) => lines.push('- ' + rule));
+    }
+    lines.push(
+      '',
+      '請以嚴謹、不吹捧的工程主管視角幫我整理：',
+      '1. **成果亮點（Brag Doc）**：區分「可量化影響（時間、數量、良率、風險）」與「跨部門隱性價值」；',
+      '2. **異常與防呆標準（Lesson Learned）**：提煉可避免重犯的檢查點或 SOP；',
+      '3. **尚缺佐證的盲點**：點出哪些項目還缺乏數字或對照結果，提醒我去補齊。'
+    );
+    return lines.join('\n');
+  }
+
+  function getStorageUsage() {
+    try {
+      let totalBytes = 0;
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i) || '';
+        const v = localStorage.getItem(k) || '';
+        totalBytes += (k.length + v.length) * 2;
+      }
+      const limitBytes = 5 * 1024 * 1024;
+      return {
+        bytes: totalBytes,
+        limitBytes,
+        mb: totalBytes / (1024 * 1024),
+        percent: Math.min(100, Math.round((totalBytes / limitBytes) * 100))
+      };
+    } catch (err) {
+      return { bytes: 0, limitBytes: 5 * 1024 * 1024, mb: 0, percent: 0 };
+    }
+  }
+
   function daysSince(dateStr) {
     if (!dateStr) return 0;
     const parts = String(dateStr).split('-').map(Number);
@@ -494,6 +632,8 @@
         mode: 'daily',
         dailyDate: todayStr(),
         dailyText: '',
+        reviewRange: 'quarter',
+        reviewText: '',
         done: '',
         inProgress: '',
         blocked: '',
@@ -697,6 +837,9 @@
     formatMonthLogsMarkdown,
     buildDailyReportText,
     buildDailyReportContextPack,
+    buildReviewSummary,
+    buildReviewContextPack,
+    getStorageUsage,
     createSeedState,
     loadState,
     saveState,

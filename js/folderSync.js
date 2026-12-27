@@ -9,7 +9,7 @@
   const BOARD_FILE = 'BOARD.md';
   const QUEUE_FILE = 'AI_QUEUE.md';
   const CLAUDE_FILE = 'CLAUDE.md';
-  const CLAUDE_SPEC_MARKER = '<!-- mco-claude-spec: v2.6 -->';
+  const CLAUDE_SPEC_MARKER = '<!-- mco-claude-spec: v2.7 -->';
   const LOGS_DIR = 'logs';
   const INBOX_DIR = 'inbox';
   const PROCESSED_DIR = 'processed';
@@ -40,13 +40,13 @@
   }
 
   function getClaudePrompt() {
-    return '請閱讀本資料夾的 CLAUDE.md（冷熱分離 V2.6），優先看 BOARD.md 與 state.json 掌握最新現況；處理 inbox/ 的新訊息與 AI_QUEUE.md 的交辦任務，需要查歷史或寫日報/考核時再翻 logs/YYYY-MM.md。完成後更新 state.json 與 BOARD.md。';
+    return '請閱讀本資料夾的 CLAUDE.md（冷熱分離 V2.7），優先看 BOARD.md 與 state.json 掌握最新現況；處理 inbox/ 的新訊息與 AI_QUEUE.md 的交辦任務，需要查歷史或寫日報/考核回顧時再翻 logs/YYYY-MM.md。完成後更新 state.json 與 BOARD.md。';
   }
 
   function getClaudeHandoffPrompt() {
     return [
-      '我們剛剛把 MyCloudOffice 升級到 V2.6（冷熱分離架構），請幫我做一次無縫交接：',
-      '1. 先重新閱讀 22_MyCloudOffice/CLAUDE.md（V2.6 規範）。',
+      '我們剛剛把 MyCloudOffice 升級到 V2.7（冷熱分離＋考核回顧架構），請幫我做一次無縫交接：',
+      '1. 先重新閱讀 22_MyCloudOffice/CLAUDE.md（V2.7 規範）。',
       '2. 檢視現有的 state.json、BOARD.md 與 logs/ 資料夾（請不要刪除或覆蓋我原本已有的任務與規則）。',
       '3. 請把我這陣子在對話裡跟你提過的威士波工作紀錄與歷史進度（如老化機、COC 測試機、AOI、MES、魚骨夾具等原稿與關鍵日期），整理回填到 logs/2026-12.md（冷資料原稿，按日期保留原話）與 state.json 的 workLogs 陣列（避免重複寫入）。',
       '4. 最新的任務現況與未結案尾項維持在 state.json（tasks）與 BOARD.md（熱資料），不要把舊月份的過期進度混進最新狀態。',
@@ -162,6 +162,8 @@
         mode: 'daily',
         dailyDate: window.MCO.Storage.todayStr(),
         dailyText: '',
+        reviewRange: 'quarter',
+        reviewText: '',
         done: '',
         inProgress: '',
         blocked: '',
@@ -244,7 +246,7 @@
   function buildClaudeInstructionsMd() {
     return [
       CLAUDE_SPEC_MARKER,
-      '# MyCloudOffice × Claude Code 協作說明書（CLAUDE.md · V2.6 冷熱分離）',
+      '# MyCloudOffice × Claude Code 協作說明書（CLAUDE.md · V2.7 冷熱分離）',
       '',
       '歡迎使用 **MyCloudOffice** 本機同步工作區。本資料夾由使用者透過公司 OneDrive 與 MyCloudOffice 網頁介面共同維護，所有機密資料皆留在本機與公司環境內。',
       '',
@@ -284,7 +286,7 @@
       '  - `text`（100% 原始原稿內容，勿任意改寫原意）',
       '  - `imageDataUrl`（選填，圖片附件）、`createdAt`（ISO 時間字串）',
       '- `playbook`: 個人 AI 職場手冊規則（字串陣列）',
-      '- `reportDraft`: 報告草稿物件（`mode`: `daily` | `weekly`、`dailyDate`、`dailyText`、`done`、`inProgress`、`blocked`、`nextWeek`、`range`、`project`、`updatedAt`）',
+      '- `reportDraft`: 報告草稿物件（`mode`: `daily` | `weekly` | `review`、`dailyDate`、`dailyText`、`reviewRange`、`reviewText`、`done`、`inProgress`、`blocked`、`nextWeek`、`range`、`project`、`updatedAt`）',
       '',
       '## 標準作業流程',
       '### 1. 處理 `inbox/` 新訊息',
