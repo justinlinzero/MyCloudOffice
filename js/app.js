@@ -28,6 +28,10 @@
   let lastLinePingAt = 0;
   let isPingingLine = false;
   let linePollTimer = null;
+  let worklogFilter = 'today';
+  let worklogSearch = '';
+  let worklogShowAll = false;
+  let skipNextAutoLog = false;
 
   const HELP_CONTENT = {
     briefing: {
@@ -40,9 +44,17 @@
     inbox: {
       title: '萬用投遞箱',
       items: [
-        '先點選來源標籤（LINE / Teams / Outlook / 口述 / 共用資料夾）。',
-        '支援直接貼上對話文字、按 Ctrl+V 貼上截圖，或按「語音輸入」直接口述現況。',
-        '按下「AI 整理」後不會直接改動看板，而是先產生提案卡等你確認。'
+        '先點選來源標籤（LINE / Teams / Outlook / 口述 / 共用資料夾），可順手點 #異常 / #決策 / #成果 / #待確認 快速標籤。',
+        '按「記日誌」直接原封不動存入原稿日誌（冷資料 logs/YYYY-MM.md），不強迫建看板卡片。',
+        '按「AI 整理」會同時保留原稿日誌，並產生提案卡等你確認。'
+      ]
+    },
+    worklogs: {
+      title: '原稿日誌（文檔 A）',
+      items: [
+        '每一筆原始紀錄一字不改、按日期自動歸檔到公司 OneDrive 的 logs/YYYY-MM.md（冷資料）。',
+        '熱資料（此刻最新狀態）留在看板與 BOARD.md，舊月份自動隔離，避免 AI 新舊資訊搞混。',
+        '支援關鍵字與 #標籤秒搜；也可以按「轉任務」將某筆原稿交給 AI 整理成待辦卡片。'
       ]
     },
     proposals: {
@@ -61,11 +73,11 @@
       ]
     },
     report: {
-      title: '例會報告共編',
+      title: '報告中心',
       items: [
-        '選好時間範圍與專案，按「產生報告」自動彙整四段式例會草稿。',
-        '四個欄位都可以直接打字修改，也能點「濃縮重點 / 改得委婉 / 補上日期」快速潤飾。',
-        '開會時可按「提詞模式」放大全螢幕照著報，或按「複製給 AI」貼給外部 AI 延伸製作簡報。'
+        '「今日日報」：自動抓取當日原稿日誌與任務進度，整理成 LINE 群習慣的 1 / 2 / 3 以上格式，編輯後可按「傳到 LINE」或「複製純文字」。',
+        '「例會週報」：自動彙整四段式例會草稿，並支援「濃縮重點 / 改得委婉 / 補上日期」快速潤飾。',
+        '開會時可按「提詞模式」放大全螢幕照著報，或按「複製給 AI」請 Claude Code 檢查與補上量化亮點。'
       ]
     },
     playbook: {
@@ -88,9 +100,9 @@
       title: '資料夾同步說明',
       items: [
         '用 Edge 或 Chrome 直接連結公司本機已同步的 OneDrive 資料夾，免 IT 授權、不經任何外部伺服器，所有任務資料只留在你的公司環境裡。',
-        '系統會自動建立 state.json、BOARD.md、AI_QUEUE.md、CLAUDE.md 與 inbox/ 收件匣。API Key 絕對不會寫入資料夾。',
-        '可搭配微軟 Power Automate 將標記的 Outlook 信件或 Teams 訊息自動存進 inbox/，回到網頁按「同步收件匣」就會轉成待確認提案卡。',
-        '在公司版 Claude Code 打開該資料夾後，它會自動讀懂 CLAUDE.md，幫你處理 inbox/ 與 AI_QUEUE.md 並寫回看板。'
+        'V2.6 採冷熱分離：state.json / BOARD.md / AI_QUEUE.md 存放此刻最新狀態；logs/YYYY-MM.md 按月自動保存 100% 原始原稿（文檔 A）。API Key 絕對不會寫入資料夾。',
+        '首次連結或升級後，可點「交接指令」複製給公司版 Claude Code，請它把先前聊過的歷史進度同步回填到 logs/。',
+        '可搭配微軟 Power Automate 將標記的 Outlook 信件或 Teams 訊息自動存進 inbox/，回到網頁按「同步收件匣」就會轉成待確認提案卡。'
       ]
     },
     lineSync: {
@@ -681,6 +693,117 @@
     renderBriefing();
     renderProposals();
     renderTodayFocus();
+    renderWorkLogs();
+  }
+
+  function appendWorkLog(entry) {
+    if (!Array.isArray(state.workLogs)) state.workLogs = [];
+    const text = String((entry && entry.text) || '').trim();
+    const imageDataUrl = (entry && entry.imageDataUrl) || '';
+    if (!text && !imageDataUrl) return null;
+    const date = (entry && entry.date) || S.todayStr();
+    const time = (entry && entry.time) || S.nowTimeStr();
+    const source = (entry && entry.source) || activeSource || '手動';
+    const tags = (entry && Array.isArray(entry.tags)) ? entry.tags : S.extractTagsFromText(text);
+    const project = (entry && entry.project) || S.detectProjectFromText(text, S.getProjects(state));
+    const log = {
+      id: S.genId('log'),
+      date,
+      time,
+      project,
+      source,
+      tags,
+      text,
+      imageDataUrl,
+      createdAt: new Date().toISOString()
+    };
+    state.workLogs.unshift(log);
+    return log;
+  }
+
+  function renderWorkLogs() {
+    const list = $('worklogs-list');
+    const countEl = $('worklogs-count');
+    if (!list) return;
+
+    document.querySelectorAll('#worklogs-filter-pills .pill').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.worklogFilter === worklogFilter);
+    });
+
+    const today = S.todayStr();
+    const month = today.slice(0, 7);
+    const kw = worklogSearch.trim().toLowerCase();
+
+    const filtered = (Array.isArray(state.workLogs) ? state.workLogs : []).filter((log) => {
+      if (!log) return false;
+      if (worklogFilter === 'today' && log.date !== today) return false;
+      if (worklogFilter === 'month' && String(log.date || '').slice(0, 7) !== month) return false;
+      if (worklogFilter.startsWith('#')) {
+        const want = worklogFilter.slice(1);
+        const tags = Array.isArray(log.tags) ? log.tags : S.extractTagsFromText(log.text);
+        if (!tags.includes(want)) return false;
+      }
+      if (kw) {
+        const blob = [
+          log.date,
+          log.time,
+          log.project,
+          log.source,
+          (log.tags || []).map((t) => '#' + t).join(' '),
+          log.text
+        ].join(' ').toLowerCase();
+        if (!blob.includes(kw)) return false;
+      }
+      return true;
+    }).sort((a, b) => {
+      const cmp = String(b.date || '').localeCompare(String(a.date || ''));
+      if (cmp !== 0) return cmp;
+      return String(b.createdAt || b.time || '').localeCompare(String(a.createdAt || a.time || ''));
+    });
+
+    if (countEl) countEl.textContent = String(filtered.length);
+
+    if (filtered.length === 0) {
+      list.innerHTML = '<div class="empty-state">尚無符合條件的原稿紀錄，在上方投遞箱輸入後按「記日誌」即可保存！</div>';
+      return;
+    }
+
+    const limit = worklogShowAll ? filtered.length : 20;
+    const shown = filtered.slice(0, limit);
+    const cardsHtml = shown.map((log) => {
+      const tags = Array.isArray(log.tags) ? log.tags : [];
+      const tagHtml = tags.map((t) => {
+        const cls = t === '異常' ? 'tag-rose' : (t === '待確認' ? 'tag-amber' : (t === '成果' ? 'tag-emerald' : 'tag-violet'));
+        return '<span class="tag ' + cls + '">#' + esc(t) + '</span>';
+      }).join('');
+      const imgHtml = log.imageDataUrl
+        ? '<img src="' + esc(log.imageDataUrl) + '" alt="日誌附圖" class="proposal-thumb" data-lightbox-src="' + esc(log.imageDataUrl) + '">'
+        : '';
+      return (
+        '<article class="worklog-item" data-log-id="' + esc(log.id) + '">' +
+          '<div class="worklog-head">' +
+            '<div class="worklog-meta">' +
+              '<span class="worklog-time">' + esc(log.date || '') + ' ' + esc(log.time || '') + '</span>' +
+              '<span class="tag tag-blue">' + esc(log.project || '一般紀錄') + '</span>' +
+              '<span class="tag tag-slate">' + esc(log.source || '手動') + '</span>' +
+              tagHtml +
+            '</div>' +
+            '<div class="worklog-actions">' +
+              '<button type="button" class="btn btn-soft btn-sm" data-log-to-task="' + esc(log.id) + '">轉任務</button>' +
+              '<button type="button" class="btn btn-danger-ghost btn-sm" data-log-delete="' + esc(log.id) + '">刪除</button>' +
+            '</div>' +
+          '</div>' +
+          (log.text ? '<div class="worklog-text">' + esc(log.text) + '</div>' : '') +
+          imgHtml +
+        '</article>'
+      );
+    }).join('');
+
+    const moreHtml = filtered.length > limit
+      ? '<div class="worklogs-more-wrap"><button type="button" class="btn btn-secondary btn-sm" id="worklogs-show-all-btn">顯示全部（共 ' + filtered.length + ' 筆）</button></div>'
+      : '';
+
+    list.innerHTML = cardsHtml + moreHtml;
   }
 
   /* ==================== Render: Kanban Board ==================== */
@@ -989,8 +1112,40 @@
   }
 
   /* ==================== Render: Report View ==================== */
+  function getReportMode() {
+    return (state.reportDraft && state.reportDraft.mode) === 'weekly' ? 'weekly' : 'daily';
+  }
+
   async function renderReport() {
     updateGlobalBadges();
+
+    const mode = getReportMode();
+    const dailyModeBtn = $('report-mode-daily');
+    const weeklyModeBtn = $('report-mode-weekly');
+    const dailyControls = $('report-daily-controls');
+    const weeklyControls = $('report-weekly-controls');
+    const dailyPanel = $('report-daily-panel');
+    const weeklyPanel = $('report-blocks');
+
+    if (dailyModeBtn) dailyModeBtn.classList.toggle('active', mode === 'daily');
+    if (weeklyModeBtn) weeklyModeBtn.classList.toggle('active', mode === 'weekly');
+    if (dailyControls) dailyControls.hidden = mode !== 'daily';
+    if (weeklyControls) weeklyControls.hidden = mode !== 'weekly';
+    if (dailyPanel) dailyPanel.hidden = mode !== 'daily';
+    if (weeklyPanel) weeklyPanel.hidden = mode !== 'weekly';
+
+    if (mode === 'daily') {
+      const dateInput = $('daily-report-date');
+      const targetDate = (state.reportDraft && state.reportDraft.dailyDate) || S.todayStr();
+      if (dateInput) dateInput.value = targetDate;
+      if (!state.reportDraft.dailyText) {
+        state.reportDraft.dailyText = S.buildDailyReportText(state, targetDate);
+        state.reportDraft.dailyDate = targetDate;
+      }
+      const dailyTa = $('daily-report-text');
+      if (dailyTa) dailyTa.value = state.reportDraft.dailyText || '';
+      return;
+    }
 
     const projSelect = $('report-project');
     if (projSelect) {
@@ -1033,7 +1188,11 @@
   }
 
   function getPlainReportText() {
-    const r = state.reportDraft;
+    const r = state.reportDraft || {};
+    if (getReportMode() === 'daily') {
+      const dateStr = r.dailyDate || S.todayStr();
+      return r.dailyText || S.buildDailyReportText(state, dateStr);
+    }
     return [
       '【MyCloudOffice 例會報告】（' + S.todayStr() + '）',
       '',
@@ -1052,10 +1211,16 @@
   }
 
   function renderTeleprompter() {
-    const r = state.reportDraft;
+    const r = state.reportDraft || {};
     const content = $('teleprompter-content');
     if (!content) return;
     content.style.fontSize = teleprompterFontRem + 'rem';
+    if (getReportMode() === 'daily') {
+      const dateStr = r.dailyDate || S.todayStr();
+      const text = r.dailyText || S.buildDailyReportText(state, dateStr);
+      content.innerHTML = '<div class="tp-section"><h2>今日日報（' + esc(dateStr) + '）</h2><p>' + esc(text) + '</p></div>';
+      return;
+    }
     content.innerHTML =
       '<div class="tp-section"><h2>1. 已完成成果</h2><p>' + esc(r.done || '（尚無內容）') + '</p></div>' +
       '<div class="tp-section"><h2>2. 進行中進度</h2><p>' + esc(r.inProgress || '（尚無內容）') + '</p></div>' +
@@ -1311,15 +1476,15 @@
       body.innerHTML =
         '<div class="sop-step">' +
           '<h3>步驟 1：丟進萬用投遞箱</h3>' +
-          '<p>把 LINE、Teams、Outlook 的零散訊息貼上、截圖，或按語音直接講，讓 AI 整理出提案卡，一秒按「核准」。</p>' +
+          '<p>現場進度或備忘直接按「記日誌」，一字不改歸檔到原稿日誌（logs/YYYY-MM.md）；需要抽出待辦就按「AI 整理」，同時留原稿並產生提案卡。</p>' +
         '</div>' +
         '<div class="sop-step">' +
           '<h3>步驟 2：拖拉人機看板派工</h3>' +
-          '<p>把任務移到「交給 AI」，AI 會自動備妥草稿與 3 個方案，移到「待我拍板」等你確認。等別人回覆的項目會自動計算等待天數。</p>' +
+          '<p>把任務移到「交給 AI」，自動備妥草稿或寫入 AI_QUEUE.md 交給公司 Claude Code。等別人回覆的項目會自動計算等待天數。</p>' +
         '</div>' +
         '<div class="sop-step">' +
-          '<h3>步驟 3：一鍵產出例會報告</h3>' +
-          '<p>開會前到「報告」分頁點「產生報告」，微調後按「提詞模式」照著報，或按「複製給 AI」延伸做簡報。</p>' +
+          '<h3>步驟 3：下班一鍵出日報／週報</h3>' +
+          '<p>到「報告」分頁點「今日日報 → 產生日報」直接按「傳到 LINE」貼公司群；開週會則切換「例會週報」或開「提詞模式」。</p>' +
         '</div>';
     } else {
       body.innerHTML = '<ul class="help-list">' + info.items.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>';
@@ -1560,6 +1725,69 @@
       const refineBtn = e.target.closest('[data-refine-block]');
       if (refineBtn) {
         handleRefineReportBlock(refineBtn.dataset.refineBlock, refineBtn.dataset.refineAction, refineBtn);
+        return;
+      }
+
+      const tagChipBtn = e.target.closest('[data-insert-tag]');
+      if (tagChipBtn) {
+        const tag = tagChipBtn.dataset.insertTag;
+        const ta = $('inbox-text');
+        if (ta && tag) {
+          const cur = ta.value;
+          if (!cur.includes(tag)) {
+            const prefix = cur && !/\s$/.test(cur) ? ' ' : '';
+            ta.value = cur + prefix + tag + ' ';
+          }
+          ta.focus();
+        }
+        return;
+      }
+
+      const wlFilterBtn = e.target.closest('[data-worklog-filter]');
+      if (wlFilterBtn) {
+        worklogFilter = wlFilterBtn.dataset.worklogFilter || 'today';
+        worklogShowAll = false;
+        renderWorkLogs();
+        return;
+      }
+
+      if (e.target && e.target.id === 'worklogs-show-all-btn') {
+        worklogShowAll = true;
+        renderWorkLogs();
+        return;
+      }
+
+      const logToTaskBtn = e.target.closest('[data-log-to-task]');
+      if (logToTaskBtn) {
+        const log = (state.workLogs || []).find((x) => x.id === logToTaskBtn.dataset.logToTask);
+        if (log) {
+          $('inbox-text').value = log.text || '';
+          setInboxSource(log.source || '手動');
+          if (log.imageDataUrl) setInboxImage(log.imageDataUrl);
+          skipNextAutoLog = true;
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          setTimeout(() => $('inbox-parse-btn').click(), 80);
+        }
+        return;
+      }
+
+      const logDelBtn = e.target.closest('[data-log-delete]');
+      if (logDelBtn) {
+        const id = logDelBtn.dataset.logDelete;
+        state.workLogs = (state.workLogs || []).filter((x) => x.id !== id);
+        persist();
+        renderWorkLogs();
+        showToast('已刪除原稿紀錄');
+        return;
+      }
+
+      const reportModeBtn = e.target.closest('[data-report-mode]');
+      if (reportModeBtn) {
+        const nextMode = reportModeBtn.dataset.reportMode === 'weekly' ? 'weekly' : 'daily';
+        state.reportDraft.mode = nextMode;
+        persist();
+        renderReport();
+        return;
       }
     });
 
@@ -1659,6 +1887,37 @@
 
     $('inbox-voice-btn').addEventListener('click', toggleVoiceInput);
 
+    const wlSearchEl = $('worklogs-search');
+    if (wlSearchEl) {
+      wlSearchEl.addEventListener('input', (e) => {
+        worklogSearch = e.target.value;
+        worklogShowAll = false;
+        renderWorkLogs();
+      });
+    }
+
+    const inboxLogBtn = $('inbox-log-btn');
+    if (inboxLogBtn) {
+      inboxLogBtn.addEventListener('click', () => {
+        const text = $('inbox-text').value.trim();
+        if (!text && !pendingInboxImage) {
+          showToast('請先輸入工作進度或貼上截圖', 'error');
+          $('inbox-text').focus();
+          return;
+        }
+        appendWorkLog({
+          text,
+          source: activeSource,
+          imageDataUrl: pendingInboxImage
+        });
+        persist();
+        $('inbox-text').value = '';
+        setInboxImage('');
+        renderToday();
+        showToast(FS && FS.isConnected() ? '已存入原稿日誌（同步歸檔 logs/）' : '已存入原稿日誌', 'success');
+      });
+    }
+
     $('inbox-parse-btn').addEventListener('click', async () => {
       const text = $('inbox-text').value.trim();
       if (!text && !pendingInboxImage) {
@@ -1669,6 +1928,15 @@
       const btn = $('inbox-parse-btn');
       btn.disabled = true;
       btn.textContent = '整理中…';
+
+      if (!skipNextAutoLog) {
+        appendWorkLog({
+          text,
+          source: activeSource,
+          imageDataUrl: pendingInboxImage
+        });
+      }
+      skipNextAutoLog = false;
 
       const parsed = await AI.parseInboxInput({
         text,
@@ -1693,9 +1961,9 @@
       renderToday();
 
       if (parsed.fallbackReason) {
-        showToast('雲端 AI 異常，已用內建引擎產生提案', 'error');
+        showToast('雲端 AI 異常，已用內建引擎產生提案（原稿已保留）', 'error');
       } else {
-        showToast('已產生 AI 提案卡，請在下方拍板！', 'success');
+        showToast('已產生 AI 提案卡並保留原稿日誌！', 'success');
       }
     });
 
@@ -1770,6 +2038,39 @@
     });
 
     // Report controls
+    const dailyTextEl = $('daily-report-text');
+    if (dailyTextEl) {
+      dailyTextEl.addEventListener('input', (e) => {
+        state.reportDraft.dailyText = e.target.value;
+        state.reportDraft.updatedAt = new Date().toISOString();
+        persist();
+      });
+    }
+    const dailyDateEl = $('daily-report-date');
+    if (dailyDateEl) {
+      dailyDateEl.addEventListener('change', (e) => {
+        const nextDate = e.target.value || S.todayStr();
+        state.reportDraft.dailyDate = nextDate;
+        state.reportDraft.dailyText = S.buildDailyReportText(state, nextDate);
+        state.reportDraft.updatedAt = new Date().toISOString();
+        persist();
+        if (dailyTextEl) dailyTextEl.value = state.reportDraft.dailyText;
+      });
+    }
+    const genDailyBtn = $('generate-daily-btn');
+    if (genDailyBtn) {
+      genDailyBtn.addEventListener('click', () => {
+        const dateStr = (dailyDateEl && dailyDateEl.value) || state.reportDraft.dailyDate || S.todayStr();
+        const text = S.buildDailyReportText(state, dateStr);
+        state.reportDraft.dailyDate = dateStr;
+        state.reportDraft.dailyText = text;
+        state.reportDraft.updatedAt = new Date().toISOString();
+        persist();
+        if (dailyTextEl) dailyTextEl.value = text;
+        showToast('已依原稿日誌彙整今日日報', 'success');
+      });
+    }
+
     ['done', 'inProgress', 'blocked', 'nextWeek'].forEach((key) => {
       $('report-' + key).addEventListener('input', (e) => {
         state.reportDraft[key] = e.target.value;
@@ -1813,14 +2114,22 @@
     });
 
     $('copy-report-text-btn').addEventListener('click', () => {
-      copyToClipboard(getPlainReportText(), '已複製純文字例會報告');
+      copyToClipboard(getPlainReportText(), getReportMode() === 'daily' ? '已複製今日日報' : '已複製純文字例會報告');
     });
 
     $('copy-report-ai-btn').addEventListener('click', () => {
-      copyToClipboard(
-        S.buildReportContextPack(state, $('report-project').value),
-        '已複製報告脈絡包，可直接貼給 AI'
-      );
+      if (getReportMode() === 'daily') {
+        const dateStr = (state.reportDraft && state.reportDraft.dailyDate) || S.todayStr();
+        copyToClipboard(
+          S.buildDailyReportContextPack(state, dateStr),
+          '已複製今日日報脈絡包，可貼給 AI'
+        );
+      } else {
+        copyToClipboard(
+          S.buildReportContextPack(state, $('report-project').value),
+          '已複製報告脈絡包，可直接貼給 AI'
+        );
+      }
     });
 
     $('open-teleprompter-btn').addEventListener('click', () => {
@@ -2001,6 +2310,13 @@
       if (!FS) return;
       copyToClipboard(FS.getClaudePrompt(), '已複製指令，請貼給公司 Claude Code');
     });
+    const handoffBtn = $('folder-copy-handoff-btn');
+    if (handoffBtn) {
+      handoffBtn.addEventListener('click', () => {
+        if (!FS || typeof FS.getClaudeHandoffPrompt !== 'function') return;
+        copyToClipboard(FS.getClaudeHandoffPrompt(), '已複製 Claude Code V2.6 交接指令');
+      });
+    }
     $('folder-disconnect-btn').addEventListener('click', async () => {
       if (!FS) return;
       clearTimeout(folderSaveTimer);
@@ -2252,6 +2568,13 @@
       for (const item of items) {
         const rawText = String(item.text || '').trim();
         const compressedImg = item.imageDataUrl ? await LS.compressDataUrl(item.imageDataUrl) : '';
+        const itemDate = item.receivedAt ? item.receivedAt.slice(0, 10) : S.todayStr();
+        appendWorkLog({
+          date: itemDate,
+          text: rawText || '（LINE 轉傳截圖）',
+          source: 'LINE',
+          imageDataUrl: compressedImg
+        });
         let proposalPayload;
 
         if (isClaudeMode()) {

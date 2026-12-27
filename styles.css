@@ -1918,3 +1918,170 @@ button {
     display: none;
   }
 }
+
+/* ==================== V2.6 Work Logs & Daily Report ==================== */
+.inbox-tools-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.log-tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.tag-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.tag-chip:hover {
+  border-color: var(--primary-border);
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.worklogs-section-bar {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.worklogs-head-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.worklogs-search {
+  width: 240px;
+}
+
+.worklogs-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.worklogs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.worklog-item {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: var(--shadow-sm);
+}
+
+.worklog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.worklog-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.worklog-time {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+  margin-right: 2px;
+}
+
+.worklog-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.worklog-text {
+  font-size: 0.96rem;
+  line-height: 1.55;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.worklogs-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding-top: 4px;
+}
+
+.report-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 6px;
+}
+
+.daily-date-input {
+  width: auto;
+  min-width: 150px;
+}
+
+.report-daily-panel {
+  margin-bottom: 18px;
+}
+
+.daily-report-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.98rem;
+  line-height: 1.65;
+  min-height: 260px;
+}
+
+@media (max-width: 640px) {
+  .inbox-toolbar {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .inbox-tools-right {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .worklogs-head-controls,
+  .worklogs-search {
+    width: 100%;
+  }
+
+  .report-mode-switch {
+    margin-left: 0;
+  }
+
+  .report-filters {
+    width: 100%;
+  }
+
+  .daily-date-input {
+    flex: 1;
+    min-width: 0;
+  }
+}

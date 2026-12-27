@@ -1,15 +1,15 @@
 # MyCloudOffice
 
-**MyCloudOffice** 是一款公私分明、人機協作的個人雲端辦公室 PWA 網頁 App（目前為 **V2.5 雙向 LINE 圖文橋接 ＋ 深色護眼主題版**）。預設採用低眩光深色系，並支援頂部一鍵切換深／淺色與 **`?` 新手 SOP 圖示**。不需安裝 Node.js 或任何建置工具，網頁只是乾淨的操作面板，工作資料可全部留在公司本機同步的 **OneDrive 資料夾** 中。
+**MyCloudOffice** 是一款公私分明、人機協作的個人雲端辦公室 PWA 網頁 App（目前為 **V2.6 原稿日誌冷熱分離 ＋ 工程師風格一鍵日報版**）。預設採用低眩光深色系，並支援頂部一鍵切換深／淺色與 **`?` 新手 SOP 圖示**。不需安裝 Node.js 或任何建置工具，網頁只是乾淨的操作面板，工作資料可全部留在公司本機同步的 **OneDrive 資料夾** 中。
 
 ---
 
 ## 核心功能（4 大分頁）
 
-- **今日（首頁）**：檢視 **每日簡報**、使用 **萬用投遞箱**（貼文字、`Ctrl+V` 貼截圖、語音口述，或點 **收 LINE** / **同步收件匣**），並一鍵 **核准 / 微調 / 略過** AI 提案卡。
+- **今日（首頁）**：檢視 **每日簡報**、使用 **萬用投遞箱**（貼文字、`Ctrl+V` 貼截圖、語音口述、`#異常 / #決策 / #成果 / #待確認` 快速標籤，支援 **記日誌** 或 **AI 整理**，以及 **收 LINE** / **同步收件匣**），一鍵 **核准 / 微調 / 略過** AI 提案卡，並在下方 **原稿日誌** 秒搜歷史紀錄。
 - **看板（人機接力）**：5 欄狀態驅動設計（**待處理 → 交給 AI → 待我拍板 → 等對方回覆 → 已完成**）。可選擇由內建 / Gemini 自動處理，或寫入 **`AI_QUEUE.md`** 交給公司版 **Claude Code Teams** 處理。
-- **報告（例會共編）**：一鍵彙整 **四段式報告**，支援直接編輯與快速潤飾（**濃縮重點**、**改得委婉**、**補上日期**），並內建 **複製純文字**、**複製給 AI** 與全螢幕 **提詞模式**。
-- **設定**：提供 **資料夾同步**（OneDrive 雙向同步）、**LINE 收件橋接**（工作專用 Google GAS 取後即焚）、**派工模式**、**AI 職場手冊（Playbook）**，以及 **JSON 備份還原** 與 **Markdown 總表匯出**。
+- **報告（日報＋週報）**：內建 **今日日報**（依原稿日誌自動彙整成 **M/D、按設備分類、1 / 2 / 3 條列、結尾「以上」** 的 LINE 群格式，可直接 **傳到 LINE** 或 **複製純文字**）與 **例會週報**（四段式報告、快速潤飾與全螢幕 **提詞模式**）。
+- **設定**：提供 **資料夾同步**（OneDrive 雙向同步、自動升級 `CLAUDE.md` 與一鍵 **交接指令**）、**LINE 收件橋接**（工作專用 Google GAS 取後即焚）、**派工模式**、**AI 職場手冊（Playbook）**，以及 **JSON 備份還原** 與 **Markdown 總表匯出**。
 
 ---
 
@@ -27,12 +27,13 @@
 
 ## 公司 OneDrive ＋ Claude Code Teams 雙向協作
 
-使用 **Chrome 或 Edge**（透過 `https://` 或 `http://localhost` 開啟）連結公司筆電本機已同步的 OneDrive 資料夾後，系統會自動維護以下結構：
+使用 **Chrome 或 Edge**（透過 `https://` 或 `http://localhost` 開啟）連結公司筆電本機已同步的 OneDrive 資料夾後，系統會採 **冷熱分離架構** 自動維護以下結構（避免舊月份進度與最新狀態混淆）：
 
 - **`state.json`**：網頁與 Claude Code 共用的唯一事實來源（**絕不包含 API Key 或 LINE 暗號**）。
-- **`BOARD.md`**：給人眼快速閱讀的 Markdown 任務總表。
+- **`BOARD.md`**：給人眼與 AI 快速閱讀的**熱資料**任務總表（此刻最新進度）。
 - **`AI_QUEUE.md`**：所有狀態為 `ai_working` 的交辦任務摘要清單，附上完整雙視角欄位與職場手冊。
-- **`CLAUDE.md`**：寫給公司版 Claude Code 的協作說明書，打開資料夾就能直接讀懂格式與流程。
+- **`logs/YYYY-MM.md`**：按月自動分檔的**冷資料**原稿日誌（100% 保留原話，如同文檔 A），只在查歷史、寫日報、整理防呆清單或考核時翻閱。
+- **`CLAUDE.md`**：寫給公司版 Claude Code 的 V2.6 協作說明書（連結資料夾時自動升級並保留 `## 自訂補充` 段落）。在 **設定 → 資料夾同步** 點 **交接指令**，即可一鍵複製提示詞給既有的 Claude Code 對話做無縫交接。
 - **`inbox/` 與 `inbox/processed/`**：外部收件匣（支援 Power Automate 匯出的 `.json`、`.eml`、`.txt`、`.md`），匯入後會自動歸檔至 `inbox/processed/`。
 
 ---
@@ -48,10 +49,10 @@
 ## 檔案結構
 
 - `index.html`、`styles.css`：主頁面、彈窗、響應式預設深色樣式與深／淺色一鍵切換（頂部 `☀` / `☾` 按鈕）及 `?` 新手 SOP 圖示。
-- `manifest.json`、`icon.svg`、`sw.js`：PWA 設定與離線快取（`mycloudoffice-v2.5`）。
-- `js/storage.js`：本機 `localStorage` 儲存、示範資料、JSON 備份還原與 Markdown 脈絡打包。
+- `manifest.json`、`icon.svg`、`sw.js`：PWA 設定與離線快取（`mycloudoffice-v2.6`）。
+- `js/storage.js`：本機 `localStorage` 儲存、原稿日誌（`workLogs`）與日報產生器、示範資料、JSON 備份還原與 Markdown 脈絡打包。
 - `js/ai.js`：雙引擎 AI 核心（預設免金鑰內建試玩引擎＋可選接上 Gemini API）。
-- `js/folderSync.js`：File System Access API 本機資料夾雙向同步、`inbox/` 解析歸檔與 `CLAUDE.md` / `AI_QUEUE.md` 產生器。
+- `js/folderSync.js`：File System Access API 本機資料夾雙向同步、`logs/YYYY-MM.md` 按月歸檔、`inbox/` 解析歸檔與 `CLAUDE.md` / `AI_QUEUE.md` / 交接指令產生器。
 - `js/lineSync.js`：LINE GAS 雙向橋接（拉取、取後即焚確認、主動推播回手機）與圖片壓縮模組。
 - `js/app.js`：介面控制器、拖曳派工、語音輸入、截圖貼上、Claude 協作與收 LINE 流程。
 - `integrations/line-gas/Code.gs`、`integrations/line-gas/SETUP.md`：Google Apps Script 橋接腳本與 5 分鐘設定教學。

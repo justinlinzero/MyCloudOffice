@@ -99,8 +99,15 @@
             id="inbox-text"
             class="inbox-textarea"
             rows="4"
-            placeholder="貼上訊息、截圖，或按語音直接說..."
+            placeholder="貼上訊息、截圖，或直接記今日工作進度..."
           ></textarea>
+
+          <div class="log-tag-chips" id="inbox-tag-chips" role="group" aria-label="快速標籤">
+            <button type="button" class="tag-chip" data-insert-tag="#異常">#異常</button>
+            <button type="button" class="tag-chip" data-insert-tag="#決策">#決策</button>
+            <button type="button" class="tag-chip" data-insert-tag="#成果">#成果</button>
+            <button type="button" class="tag-chip" data-insert-tag="#待確認">#待確認</button>
+          </div>
 
           <div id="inbox-image-preview" class="image-preview-strip" hidden>
             <div class="preview-thumb-wrap">
@@ -116,7 +123,10 @@
               <button type="button" class="btn btn-secondary btn-sm" id="inbox-image-btn">貼截圖</button>
               <button type="button" class="btn btn-secondary btn-sm" id="inbox-voice-btn">語音輸入</button>
             </div>
-            <button type="button" class="btn btn-primary" id="inbox-parse-btn">AI 整理</button>
+            <div class="inbox-tools-right">
+              <button type="button" class="btn btn-secondary" id="inbox-log-btn">記日誌</button>
+              <button type="button" class="btn btn-primary" id="inbox-parse-btn">AI 整理</button>
+            </div>
           </div>
           <div id="voice-status" class="voice-status" hidden></div>
         </article>
@@ -143,6 +153,34 @@
           </div>
         </div>
         <div id="today-focus-list" class="focus-list"></div>
+      </section>
+
+      <!-- 原稿日誌 -->
+      <section class="today-section" id="worklogs-section">
+        <div class="section-bar worklogs-section-bar">
+          <div class="title-group">
+            <h2 class="section-title">原稿日誌</h2>
+            <span class="count-pill count-pill-slate" id="worklogs-count">0</span>
+            <button type="button" class="help-btn" data-help="worklogs" aria-label="原稿日誌說明">?</button>
+          </div>
+          <div class="worklogs-head-controls">
+            <input
+              type="search"
+              id="worklogs-search"
+              class="search-input worklogs-search"
+              placeholder="搜尋原稿或 #標籤..."
+              aria-label="搜尋原稿或標籤"
+            >
+          </div>
+        </div>
+        <div class="worklogs-filter-row" id="worklogs-filter-pills" role="group" aria-label="原稿篩選">
+          <button type="button" class="pill active" data-worklog-filter="today">今日</button>
+          <button type="button" class="pill" data-worklog-filter="month">本月</button>
+          <button type="button" class="pill" data-worklog-filter="all">全部</button>
+          <button type="button" class="pill" data-worklog-filter="#異常">#異常</button>
+          <button type="button" class="pill" data-worklog-filter="#待確認">#待確認</button>
+        </div>
+        <div id="worklogs-list" class="worklogs-list"></div>
       </section>
     </section>
 
@@ -178,11 +216,20 @@
       <div class="report-header card">
         <div class="report-header-top">
           <div class="title-group">
-            <h1 class="section-title">例會報告</h1>
-            <button type="button" class="help-btn" data-help="report" aria-label="例會報告說明">?</button>
+            <h1 class="section-title">報告中心</h1>
+            <button type="button" class="help-btn" data-help="report" aria-label="報告說明">?</button>
+            <div class="report-mode-switch" role="group" aria-label="報告模式">
+              <button type="button" class="pill active" id="report-mode-daily" data-report-mode="daily">今日日報</button>
+              <button type="button" class="pill" id="report-mode-weekly" data-report-mode="weekly">例會週報</button>
+            </div>
           </div>
 
-          <div class="report-filters">
+          <div class="report-filters" id="report-daily-controls">
+            <input type="date" id="daily-report-date" class="text-input daily-date-input" aria-label="日報日期">
+            <button type="button" class="btn btn-primary" id="generate-daily-btn">產生日報</button>
+          </div>
+
+          <div class="report-filters" id="report-weekly-controls" hidden>
             <select id="report-range" class="select-input" aria-label="時間範圍">
               <option value="week">本週</option>
               <option value="two_weeks">近兩週</option>
@@ -203,7 +250,20 @@
         </div>
       </div>
 
-      <div class="report-blocks-grid" id="report-blocks">
+      <article class="card report-daily-panel" id="report-daily-panel">
+        <div class="report-block-head">
+          <h2 class="block-title">LINE 群今日日報</h2>
+          <span class="field-note">依原稿日誌自動彙整，編輯後可按「傳到 LINE」或「複製純文字」</span>
+        </div>
+        <textarea
+          id="daily-report-text"
+          class="report-textarea daily-report-textarea"
+          rows="12"
+          placeholder="點「產生日報」自動彙整今日原稿日誌..."
+        ></textarea>
+      </article>
+
+      <div class="report-blocks-grid" id="report-blocks" hidden>
         <article class="card report-block-card" data-block="done">
           <div class="report-block-head">
             <h2 class="block-title">已完成成果</h2>
@@ -273,6 +333,7 @@
             <button type="button" class="btn btn-primary" id="folder-connect-btn">連結資料夾</button>
             <button type="button" class="btn btn-secondary" id="folder-sync-btn" hidden>同步資料夾</button>
             <button type="button" class="btn btn-soft" id="folder-copy-claude-btn" hidden>複製指令</button>
+            <button type="button" class="btn btn-soft" id="folder-copy-handoff-btn">交接指令</button>
             <button type="button" class="btn btn-danger-ghost" id="folder-disconnect-btn" hidden>中斷連結</button>
           </div>
         </article>

@@ -38,6 +38,235 @@
     return offsetDate(0);
   }
 
+  function nowTimeStr() {
+    const d = new Date();
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
+  function extractTagsFromText(text) {
+    const matches = String(text || '').match(/#([\u4e00-\u9fffA-Za-z0-9_]+)/g) || [];
+    const seen = new Set();
+    const out = [];
+    matches.forEach((m) => {
+      const tag = m.slice(1).trim();
+      if (tag && !seen.has(tag)) {
+        seen.add(tag);
+        out.push(tag);
+      }
+    });
+    return out;
+  }
+
+  function detectProjectFromText(text, existingProjects) {
+    const raw = String(text || '').trim();
+    if (!raw) return '一般紀錄';
+    const firstLine = raw.split(/\r?\n/).find((l) => l.trim()) || '';
+    const prefixMatch = firstLine.trim().match(/^([^:：\s#]{1,20})\s*[:：]/);
+    if (prefixMatch) {
+      const cand = prefixMatch[1].trim();
+      if (cand && !/^https?$/i.test(cand)) return cand;
+    }
+    const list = Array.isArray(existingProjects) ? existingProjects.slice() : [];
+    list.sort((a, b) => String(b).length - String(a).length);
+    for (let i = 0; i < list.length; i++) {
+      const p = String(list[i] || '').trim();
+      if (p && raw.includes(p)) return p;
+    }
+    return '一般紀錄';
+  }
+
+  function formatMonthLogsMarkdown(monthKey, logs) {
+    const list = Array.isArray(logs) ? logs.slice() : [];
+    const byDate = {};
+    list.forEach((log) => {
+      const d = (log && log.date) || todayStr();
+      if (!byDate[d]) byDate[d] = [];
+      byDate[d].push(log);
+    });
+    const dates = Object.keys(byDate).sort((a, b) => b.localeCompare(a));
+    const lines = [
+      '# MyCloudOffice 原稿日誌（' + monthKey + '）',
+      '',
+      '> 自動同步自 MyCloudOffice，保留 100% 原始紀錄（冷資料）。',
+      ''
+    ];
+    if (dates.length === 0) {
+      lines.push('（本月尚無原稿紀錄）', '');
+      return lines.join('\n');
+    }
+    dates.forEach((d) => {
+      lines.push('## ' + d, '');
+      const dayLogs = byDate[d].slice().sort((a, b) => {
+        return String(a.createdAt || a.time || '').localeCompare(String(b.createdAt || b.time || ''));
+      });
+      dayLogs.forEach((log) => {
+        const time = log.time || '00:00';
+        const proj = log.project || '一般紀錄';
+        const src = log.source || '手動';
+        const tagStr = Array.isArray(log.tags) && log.tags.length > 0
+          ? ' ' + log.tags.map((t) => '#' + t).join(' ')
+          : '';
+        lines.push('- [' + time + '] [' + proj + '] [' + src + ']' + tagStr);
+        const body = String(log.text || (log.imageDataUrl ? '（圖片紀錄）' : '')).trim();
+        body.split(/\r?\n/).forEach((line) => {
+          lines.push('  ' + line);
+        });
+      });
+      lines.push('');
+    });
+    return lines.join('\n');
+  }
+
+  function formatShortDateMD(dateStr) {
+    const parts = String(dateStr || todayStr()).split('-').map(Number);
+    if (parts.length !== 3 || parts.some(isNaN)) return String(dateStr || todayStr());
+    return parts[1] + '/' + parts[2];
+  }
+
+  function cleanDailyLine(text, project) {
+    let out = String(text || '').trim().replace(/\s*\n\s*/g, ' / ');
+    if (project) {
+      const escaped = project.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      out = out.replace(new RegExp('^' + escaped + '\\s*[:：]\\s*'), '');
+    }
+    out = out.replace(/#([\u4e00-\u9fffA-Za-z0-9_]+)/g, '').replace(/\s{2,}/g, ' ').trim();
+    return out;
+  }
+
+  function buildDailyReportText(state, dateStr) {
+    const targetDate = dateStr || todayStr();
+    const header = formatShortDateMD(targetDate);
+    const logs = (state && Array.isArray(state.workLogs) ? state.workLogs : [])
+      .filter((l) => l && l.date === targetDate)
+      .sort((a, b) => String(a.createdAt || a.time || '').localeCompare(String(b.createdAt || b.time || '')));
+
+    const groups = {};
+    const groupOrder = [];
+    const pendingItems = [];
+    const mentionedText = [];
+
+    function pushToGroup(proj, line) {
+      if (!line) return;
+      const key = proj || '一般工作';
+      if (!groups[key]) {
+        groups[key] = [];
+        groupOrder.push(key);
+      }
+      if (!groups[key].includes(line)) {
+        groups[key].push(line);
+      }
+    }
+
+    logs.forEach((log) => {
+      const raw = String(log.text || '').trim();
+      if (raw) mentionedText.push(raw);
+      const tags = Array.isArray(log.tags) ? log.tags : extractTagsFromText(raw);
+      const proj = log.project || '一般工作';
+      const cleaned = cleanDailyLine(raw, proj);
+      const hasPending = tags.includes('待確認');
+      const otherTags = tags.filter((t) => t !== '待確認');
+      if (hasPending && otherTags.length === 0) {
+        if (cleaned) pendingItems.push(cleaned);
+        return;
+      }
+      if (cleaned) {
+        pushToGroup(proj, cleaned);
+      } else if (log.imageDataUrl) {
+        pushToGroup(proj, '（附圖紀錄）');
+      }
+      if (hasPending && cleaned) {
+        pendingItems.push(cleaned);
+      }
+    });
+
+    const combinedMentioned = mentionedText.join('\n');
+    const tasks = state && Array.isArray(state.tasks) ? state.tasks : [];
+    tasks.forEach((t) => {
+      if (!t) return;
+      const isDoneToday = t.status === 'done' && t.completedAt === targetDate;
+      const isUpdatedToday = t.status !== 'done' && t.updatedAt && String(t.updatedAt).slice(0, 10) === targetDate;
+      if (!isDoneToday && !isUpdatedToday) return;
+      if (t.title && combinedMentioned.includes(t.title)) return;
+      const line = isDoneToday
+        ? t.title + '（已完成）'
+        : t.title + (t.summary ? '：' + t.summary.split(/\r?\n/)[0].slice(0, 60) : '');
+      pushToGroup(t.project || '一般工作', line);
+    });
+
+    if (targetDate === todayStr()) {
+      tasks.forEach((t) => {
+        if (t && t.status === 'waiting' && daysSince(t.waitingSince) >= 3) {
+          const item = (t.title || '') + (t.waitingOn ? '（等 ' + t.waitingOn + ' 已 ' + daysSince(t.waitingSince) + ' 天）' : '');
+          if (item && !pendingItems.some((p) => p.includes(t.title))) {
+            pendingItems.push(item);
+          }
+        }
+      });
+    }
+
+    if (groupOrder.length === 0 && pendingItems.length === 0) {
+      return header + '\n（今日尚無原稿日誌或進度更新，請先在「今日」投遞箱按「記日誌」記錄！）';
+    }
+
+    const lines = [header];
+    if (groupOrder.length > 0) {
+      groupOrder.forEach((proj) => {
+        lines.push(proj + ':');
+        groups[proj].forEach((item, idx) => {
+          lines.push((idx + 1) + ' ' + item);
+        });
+      });
+      lines.push('以上');
+    }
+
+    if (pendingItems.length > 0) {
+      lines.push('');
+      lines.push('待確認:');
+      pendingItems.forEach((item) => {
+        lines.push('- ' + item);
+      });
+    }
+
+    return lines.join('\n');
+  }
+
+  function buildDailyReportContextPack(state, dateStr) {
+    const targetDate = dateStr || todayStr();
+    const draft = (state && state.reportDraft) || {};
+    const currentText = draft.dailyText || buildDailyReportText(state, targetDate);
+    const logs = (state && Array.isArray(state.workLogs) ? state.workLogs : [])
+      .filter((l) => l && l.date === targetDate)
+      .sort((a, b) => String(a.createdAt || a.time || '').localeCompare(String(b.createdAt || b.time || '')));
+    const lines = [
+      '# MyCloudOffice 今日日報脈絡包（' + targetDate + '）',
+      '',
+      '## 目前日報草稿',
+      currentText,
+      '',
+      '## 當日原始日誌（文檔 A 原稿）'
+    ];
+    if (logs.length === 0) {
+      lines.push('（當日尚無原始日誌）');
+    } else {
+      logs.forEach((l) => {
+        const tagStr = Array.isArray(l.tags) && l.tags.length > 0 ? ' #' + l.tags.join(' #') : '';
+        lines.push('- [' + (l.time || '00:00') + '] [' + (l.project || '一般紀錄') + ']' + tagStr + '：' + (l.text || '（圖片紀錄）'));
+      });
+    }
+    if (state && Array.isArray(state.playbook) && state.playbook.length > 0) {
+      lines.push('', '## 個人 AI 職場手冊');
+      state.playbook.forEach((rule) => lines.push('- ' + rule));
+    }
+    lines.push(
+      '',
+      '請幫我檢查這份今日日報：',
+      '1. 維持「按設備/專案分類 + 1, 2, 3 條列 + 以上」的精簡 LINE 群格式；',
+      '2. 若有適合補上量化結果（時間、數量、良率、風險）的地方，請標出提醒我補充；',
+      '3. 語氣客觀中性，可直接貼到公司 LINE 群回報。'
+    );
+    return lines.join('\n');
+  }
+
   function daysSince(dateStr) {
     if (!dateStr) return 0;
     const parts = String(dateStr).split('-').map(Number);
@@ -237,7 +466,34 @@
         '描述跨部門卡關時，只寫客觀等待日期與待確認事項，語氣中性不責怪。',
         '常用對照：王經理＝採購部窗口；A 案＝年度設備更新案。'
       ],
+      workLogs: [
+        {
+          id: 'log_demo_1',
+          date: todayStr(),
+          time: '10:30',
+          project: '年度設備更新',
+          source: 'Outlook',
+          tags: ['成果'],
+          text: '年度設備更新: 已收到第二家供應商完整報價與 3 年保固說明 #成果',
+          imageDataUrl: '',
+          createdAt: nowIso
+        },
+        {
+          id: 'log_demo_2',
+          date: todayStr(),
+          time: '14:15',
+          project: 'Q1 專案追蹤',
+          source: 'Teams',
+          tags: ['待確認'],
+          text: 'Q1 專案追蹤: A 料件預計延後 3 個工作天，待確認客戶端週五對帳是否需分批交貨 #待確認',
+          imageDataUrl: '',
+          createdAt: nowIso
+        }
+      ],
       reportDraft: {
+        mode: 'daily',
+        dailyDate: todayStr(),
+        dailyText: '',
         done: '',
         inProgress: '',
         blocked: '',
@@ -272,6 +528,7 @@
         updatedAt: parsed.updatedAt || fallback.updatedAt,
         tasks: Array.isArray(parsed.tasks) ? parsed.tasks : fallback.tasks,
         proposals: Array.isArray(parsed.proposals) ? parsed.proposals : fallback.proposals,
+        workLogs: Array.isArray(parsed.workLogs) ? parsed.workLogs : [],
         playbook: Array.isArray(parsed.playbook) ? parsed.playbook : fallback.playbook,
         reportDraft: Object.assign({}, fallback.reportDraft, parsed.reportDraft || {}),
         settings: Object.assign({}, fallback.settings, parsed.settings || {})
@@ -416,6 +673,7 @@
       updatedAt: parsed.updatedAt || new Date().toISOString(),
       tasks: parsed.tasks,
       proposals: Array.isArray(parsed.proposals) ? parsed.proposals : [],
+      workLogs: Array.isArray(parsed.workLogs) ? parsed.workLogs : [],
       playbook: Array.isArray(parsed.playbook) ? parsed.playbook : seed.playbook,
       reportDraft: Object.assign({}, seed.reportDraft, parsed.reportDraft || {}),
       settings: Object.assign({}, seed.settings, parsed.settings || {})
@@ -430,9 +688,15 @@
     STATUS_ORDER,
     PRIORITY_META,
     todayStr,
+    nowTimeStr,
     offsetDate,
     daysSince,
     genId,
+    extractTagsFromText,
+    detectProjectFromText,
+    formatMonthLogsMarkdown,
+    buildDailyReportText,
+    buildDailyReportContextPack,
     createSeedState,
     loadState,
     saveState,

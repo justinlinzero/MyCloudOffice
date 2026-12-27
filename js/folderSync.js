@@ -9,6 +9,8 @@
   const BOARD_FILE = 'BOARD.md';
   const QUEUE_FILE = 'AI_QUEUE.md';
   const CLAUDE_FILE = 'CLAUDE.md';
+  const CLAUDE_SPEC_MARKER = '<!-- mco-claude-spec: v2.6 -->';
+  const LOGS_DIR = 'logs';
   const INBOX_DIR = 'inbox';
   const PROCESSED_DIR = 'processed';
   const INBOX_README = 'README.txt';
@@ -38,7 +40,19 @@
   }
 
   function getClaudePrompt() {
-    return '請閱讀本資料夾的 CLAUDE.md，處理 inbox/ 的新訊息與 AI_QUEUE.md 的交辦任務，完成後更新 state.json 與 BOARD.md。';
+    return '請閱讀本資料夾的 CLAUDE.md（冷熱分離 V2.6），優先看 BOARD.md 與 state.json 掌握最新現況；處理 inbox/ 的新訊息與 AI_QUEUE.md 的交辦任務，需要查歷史或寫日報/考核時再翻 logs/YYYY-MM.md。完成後更新 state.json 與 BOARD.md。';
+  }
+
+  function getClaudeHandoffPrompt() {
+    return [
+      '我們剛剛把 MyCloudOffice 升級到 V2.6（冷熱分離架構），請幫我做一次無縫交接：',
+      '1. 先重新閱讀 22_MyCloudOffice/CLAUDE.md（V2.6 規範）。',
+      '2. 檢視現有的 state.json、BOARD.md 與 logs/ 資料夾（請不要刪除或覆蓋我原本已有的任務與規則）。',
+      '3. 請把我這陣子在對話裡跟你提過的威士波工作紀錄與歷史進度（如老化機、COC 測試機、AOI、MES、魚骨夾具等原稿與關鍵日期），整理回填到 logs/2026-12.md（冷資料原稿，按日期保留原話）與 state.json 的 workLogs 陣列（避免重複寫入）。',
+      '4. 最新的任務現況與未結案尾項維持在 state.json（tasks）與 BOARD.md（熱資料），不要把舊月份的過期進度混進最新狀態。',
+      '5. 以後當我說「寫今日日報」請用我的 LINE 群精簡格式（M/D、按設備分類、1/2/3 條列、結尾「以上」）；當我說「整理週報 / 防呆清單 / 試用期或年度考核」再依對應月份讀 logs/，並順便提醒我補上可量化的成果或隱性價值。',
+      '完成後請簡短條列回報：新增/補齊了幾筆原稿日誌、目前幾個進行中重點任務。'
+    ].join('\n');
   }
 
   /* ==================== IndexedDB Handle Storage ==================== */
@@ -142,8 +156,12 @@
       updatedAt: new Date().toISOString(),
       tasks: Array.isArray(state.tasks) ? state.tasks : [],
       proposals: Array.isArray(state.proposals) ? state.proposals : [],
+      workLogs: Array.isArray(state.workLogs) ? state.workLogs : [],
       playbook: Array.isArray(state.playbook) ? state.playbook : [],
       reportDraft: Object.assign({
+        mode: 'daily',
+        dailyDate: window.MCO.Storage.todayStr(),
+        dailyText: '',
         done: '',
         inProgress: '',
         blocked: '',
@@ -163,6 +181,7 @@
       updatedAt: diskObj.updatedAt || new Date().toISOString(),
       tasks: Array.isArray(diskObj.tasks) ? diskObj.tasks : seed.tasks,
       proposals: Array.isArray(diskObj.proposals) ? diskObj.proposals : [],
+      workLogs: Array.isArray(diskObj.workLogs) ? diskObj.workLogs : [],
       playbook: Array.isArray(diskObj.playbook) ? diskObj.playbook : seed.playbook,
       reportDraft: Object.assign({}, seed.reportDraft, diskObj.reportDraft || {}),
       settings: Object.assign({}, seed.settings, localSettings || {})
@@ -224,22 +243,28 @@
 
   function buildClaudeInstructionsMd() {
     return [
-      '# MyCloudOffice × Claude Code 協作說明書（CLAUDE.md）',
+      CLAUDE_SPEC_MARKER,
+      '# MyCloudOffice × Claude Code 協作說明書（CLAUDE.md · V2.6 冷熱分離）',
       '',
       '歡迎使用 **MyCloudOffice** 本機同步工作區。本資料夾由使用者透過公司 OneDrive 與 MyCloudOffice 網頁介面共同維護，所有機密資料皆留在本機與公司環境內。',
+      '',
+      '## 核心原則：冷熱分離（避免新舊資訊混淆）',
+      '- **熱資料（此刻最新現況）**：`state.json`（`tasks` 陣列）與 `BOARD.md`。**回答「目前進度 / 待辦 / 卡關」時優先讀熱資料**，切勿把舊月份的過期紀錄當成最新狀態。',
+      '- **冷資料（100% 原始原稿歷史）**：`logs/YYYY-MM.md` 與 `state.json`（`workLogs` 陣列），採**按月分檔、只增不改**。**只有需要查某天原話、寫今日日報、提煉月度防呆清單（Lesson Learned），或準備試用期／年度考核時，才翻閱對應月份的 `logs/`**。',
       '',
       '## 資料夾結構',
       '- `state.json`：唯一事實來源（Single Source of Truth），由網頁與 Claude Code 雙向讀寫。',
       '- `BOARD.md`：給人快速閱讀的 Markdown 任務總表，每次更新 `state.json` 後請一併同步。',
       '- `AI_QUEUE.md`：目前所有狀態為 `ai_working` 的交辦任務摘要清單。',
+      '- `logs/YYYY-MM.md`：按月自動歸檔的原稿日誌（等同使用者的文檔 A，例如 `logs/2026-12.md`）。',
       '- `inbox/`：外部進件區（例如 Power Automate 匯出的 Outlook / Teams 檔案、`.eml`、`.md`、`.txt`）。',
       '- `inbox/processed/`：已解析完畢並歸檔的收件匣原始檔。',
       '',
       '## `state.json` 資料格式',
       '頂層欄位必須維持合法 UTF-8 JSON（切勿寫入任何 API Key 或個人密碼）：',
       '- `version`: 固定為 `1`',
-      '- `updatedAt`: ISO 時間字串（例如 `"2026-12-26T15:00:00.000Z"`）',
-      '- `tasks`: 任務陣列，每筆包含：',
+      '- `updatedAt`: ISO 時間字串（例如 `"2026-12-28T08:00:00.000Z"`）',
+      '- `tasks`: 熱資料任務陣列，每筆包含：',
       '  - `id`（字串）、`title`（字串）、`project`（字串）',
       '  - `status`：僅限 `todo` | `ai_working` | `review` | `waiting` | `done`',
       '  - `priority`：僅限 `high` | `medium` | `low`',
@@ -251,8 +276,15 @@
       '- `proposals`: 待人工拍板的提案陣列，每筆包含：',
       '  - `id`、`actionType`（`create_task` | `update_task`）、`targetTaskId`',
       '  - `title`、`project`、`source`、`priority`、`dueDate`、`goal`、`context`、`summary`、`blocker`、`rawSource`、`imageDataUrl`、`createdAt`',
+      '- `workLogs`: 冷資料原稿日誌陣列（與 `logs/YYYY-MM.md` 同步），每筆包含：',
+      '  - `id`（字串）、`date`（`YYYY-MM-DD`）、`time`（`HH:MM`）',
+      '  - `project`（設備或專案名，如 `老化機`、`COC`、`AOI`、`MES`）',
+      '  - `source`（`LINE` | `Teams` | `Outlook` | `口述` | `共用資料夾` | `手動`）',
+      '  - `tags`（字串陣列，不含 `#`；常用標籤：`異常`、`決策`、`成果`、`待確認`）',
+      '  - `text`（100% 原始原稿內容，勿任意改寫原意）',
+      '  - `imageDataUrl`（選填，圖片附件）、`createdAt`（ISO 時間字串）',
       '- `playbook`: 個人 AI 職場手冊規則（字串陣列）',
-      '- `reportDraft`: 例會報告草稿物件（`done`、`inProgress`、`blocked`、`nextWeek`、`range`、`project`、`updatedAt`）',
+      '- `reportDraft`: 報告草稿物件（`mode`: `daily` | `weekly`、`dailyDate`、`dailyText`、`done`、`inProgress`、`blocked`、`nextWeek`、`range`、`project`、`updatedAt`）',
       '',
       '## 標準作業流程',
       '### 1. 處理 `inbox/` 新訊息',
@@ -267,15 +299,17 @@
       '- 產出可直接對外使用的 `aiDraft`、3 個可選應對方案寫入 `aiOptions`，並更新簡短清晰的 `summary`。',
       '- 完成後將該任務的 `status` 改為 `"review"`（待我拍板），並更新 `updatedAt`。',
       '',
-      '### 3. 草擬或潤飾例會報告',
-      '- 當使用者要求整理週報或例會報告時，請依據 `tasks` 與 `playbook` 更新 `state.json` 的 `reportDraft`（`done`、`inProgress`、`blocked`、`nextWeek`）。',
+      '### 3. 產出報告（依對象轉換格式）',
+      '- **LINE 群今日日報**（使用者最常用）：`M/D` 開頭，按設備／專案分類（如 `老化機:`、`AOI裝機進度:`），底下用 `1 `、`2 `、`3 ` 條列，結尾寫 `以上`；若有待追事項可另列 `待確認:`。',
+      '- **週報 / 主管例會**：依 `tasks` 與 `playbook` 更新 `state.json` 的 `reportDraft`（`done`、`inProgress`、`blocked`、`nextWeek`）。',
+      '- **月度防呆清單 / 試用期（3 月）與年度考核（7 月）**：跨月份讀取對應的 `logs/YYYY-MM.md`，提煉異常根因與防呆標準（Lesson Learned），並主動提醒使用者補充可量化的成果數字（時間、數量、良率、風險降低）與難以量化的協作價值。',
       '- 寫完後同步更新 `BOARD.md` 方便人眼瀏覽。',
       '',
       '## 安全與品質護欄',
-      '- **絕對不要刪除**使用者既有的任務或職場手冊規則，除非使用者明確指示。',
+      '- **絕對不要刪除**使用者既有的任務、原稿日誌或職場手冊規則，除非使用者明確指示。',
       '- **絕對不要捏造**未出現在檔案或脈絡中的日期、金額、人名或承諾。',
       '- **保持合法 UTF-8 JSON**：寫回 `state.json` 前請自我檢查 JSON 語法是否完整無尾逗號。',
-      '- 完成後請簡短條列回報：「新增幾張提案卡、完成幾筆 AI 任務草稿、移除了哪些 `inbox/` 檔案」。',
+      '- 完成後請簡短條列回報：「新增幾張提案卡、完成幾筆 AI 任務草稿、補齊/歸檔幾筆原稿日誌」。',
       ''
     ].join('\n');
   }
@@ -423,10 +457,18 @@
   async function ensureWorkspaceStructure(directory) {
     const inboxDir = await directory.getDirectoryHandle(INBOX_DIR, { create: true });
     await inboxDir.getDirectoryHandle(PROCESSED_DIR, { create: true });
+    await directory.getDirectoryHandle(LOGS_DIR, { create: true });
 
     const claudeFile = await getFileIfExists(directory, CLAUDE_FILE);
     if (!claudeFile) {
       await writeTextFile(directory, CLAUDE_FILE, buildClaudeInstructionsMd());
+    } else {
+      const existingText = await claudeFile.text();
+      if (!existingText.includes(CLAUDE_SPEC_MARKER)) {
+        const customIdx = existingText.indexOf('\n## 自訂補充');
+        const preserved = customIdx !== -1 ? '\n' + existingText.slice(customIdx).trimStart() : '';
+        await writeTextFile(directory, CLAUDE_FILE, buildClaudeInstructionsMd() + preserved);
+      }
     }
 
     let hasAnyInboxFile = false;
@@ -455,6 +497,25 @@
     const mtime = await writeTextFile(dirHandle, STATE_FILE, JSON.stringify(sanitized, null, 2));
     await writeTextFile(dirHandle, BOARD_FILE, S.exportMarkdownSSOT(sanitized));
     await writeTextFile(dirHandle, QUEUE_FILE, buildAIQueueMarkdown(sanitized));
+
+    // Write cold-data monthly markdown logs only for months present in workLogs
+    const byMonth = {};
+    (sanitized.workLogs || []).forEach((log) => {
+      const m = String((log && log.date) || '').slice(0, 7);
+      if (/^\d{4}-\d{2}$/.test(m)) {
+        if (!byMonth[m]) byMonth[m] = [];
+        byMonth[m].push(log);
+      }
+    });
+    const months = Object.keys(byMonth);
+    if (months.length > 0 && typeof S.formatMonthLogsMarkdown === 'function') {
+      const logsDir = await dirHandle.getDirectoryHandle(LOGS_DIR, { create: true });
+      for (let i = 0; i < months.length; i++) {
+        const mk = months[i];
+        await writeTextFile(logsDir, mk + '.md', S.formatMonthLogsMarkdown(mk, byMonth[mk]));
+      }
+    }
+
     lastLoadedMtime = mtime;
     lastSyncAt = new Date().toISOString();
     return sanitized;
@@ -718,6 +779,7 @@
     isConnected,
     getStatus,
     getClaudePrompt,
+    getClaudeHandoffPrompt,
     buildAIQueueMarkdown,
     buildClaudeInstructionsMd,
     parseInboxFileContent,
