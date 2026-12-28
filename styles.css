@@ -2430,6 +2430,8 @@ button {
 .view-dim-switch {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  max-width: 100%;
   gap: 4px;
   background: var(--surface-subtle);
   padding: 3px;
@@ -2507,13 +2509,49 @@ button {
 .col-dot.overdue { background: var(--rose); }
 .col-dot.week { background: var(--primary); }
 .col-dot.project { background: var(--primary); }
+.col-dot.person { background: var(--teal); }
 
 .kanban-board.board-dim-project {
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
 }
 
+.kanban-board.board-dim-closure {
+  grid-template-columns: repeat(4, minmax(240px, 1fr));
+}
+
+.closure-card-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.closure-card-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px dashed var(--amber-border);
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 0.78rem;
+  font-weight: 700;
+  transition: all 0.15s;
+}
+
+.closure-card-chip:hover {
+  border-style: solid;
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+@media (max-width: 1240px) {
+  .kanban-board.board-dim-closure {
+    grid-template-columns: repeat(2, minmax(240px, 1fr));
+  }
+}
+
 @media (max-width: 860px) {
-  .kanban-board.board-dim-project {
+  .kanban-board.board-dim-project,
+  .kanban-board.board-dim-closure {
     display: block;
   }
 
@@ -2525,5 +2563,10 @@ button {
 @media (max-width: 640px) {
   .worklogs-head-controls {
     flex-wrap: wrap;
+  }
+
+  .view-dim-switch .pill {
+    padding: 4px 9px;
+    font-size: 0.8rem;
   }
 }

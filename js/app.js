@@ -3,7 +3,7 @@
   const AI = window.MCO.AI;
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
-  const APP_VERSION = 'V2.10';
+  const APP_VERSION = 'V2.11';
   const INBOX_DRAFT_KEY = 'mco_inbox_draft_v1';
   const WORKLOG_EDIT_DRAFT_KEY = 'mco_worklog_edit_draft_v1';
 
@@ -85,10 +85,10 @@
     board: {
       title: '人機接力看板',
       items: [
-        '支援「依狀態 / 依時間 / 依專案」切換觀察角度；只有「依狀態」模式下可拖曳改變狀態。',
-        '狀態採 5 欄接力：待處理 → 交給 AI → 待我拍板 → 等對方回覆 → 已完成。',
-        '在「等對方回覆」會自動計算等待天數，超過 3 天可一鍵「草擬催辦」。',
-        '卡片與任務詳情會溫和提醒可補齊的欄位（選填，絕不阻擋存檔），方便未來報告閉環。'
+        '支援「依狀態 / 依時間 / 依專案 / 依閉環 / 依對象」五種觀察角度；只有「依狀態」模式下可拖曳改變狀態。',
+        '「依閉環」自動分成缺結案 / 量化、缺等待追蹤、缺目標 / 排程、閉環齊全 4 欄；點擊卡片上的缺漏膠囊可直跳該欄位補寫（選填、不阻擋存檔）。',
+        '「依對象」依等待對象分組，方便打一通電話或開一場短會一次清完同一位窗口的所有待辦。',
+        '狀態採 5 欄接力：待處理 → 交給 AI → 待我拍板 → 等對方回覆 → 已完成；在「等對方回覆」會自動計算等待天數，超過 3 天可一鍵「草擬催辦」。'
       ]
     },
     report: {
@@ -1165,6 +1165,146 @@
           hideProjectBadge: false
         }
       ];
+    } else if (boardViewBy === 'closure') {
+      const hintOf = (t) => typeof S.getTaskClosureHints === 'function'
+        ? S.getTaskClosureHints(t)
+        : { missing: [], complete: true, cardTag: '' };
+      const doneIncomplete = [];
+      const waitIncomplete = [];
+      const activeIncomplete = [];
+      const completeList = [];
+
+      filtered.forEach((t) => {
+        const hint = hintOf(t);
+        if (hint.complete) {
+          completeList.push(t);
+        } else if (t.status === 'done') {
+          doneIncomplete.push({ task: t, hint });
+        } else if (t.status === 'waiting') {
+          waitIncomplete.push({ task: t, hint });
+        } else {
+          activeIncomplete.push({ task: t, hint });
+        }
+      });
+
+      doneIncomplete.sort((a, b) => {
+        const aKeys = a.hint.missing.map((m) => m.key);
+        const bKeys = b.hint.missing.map((m) => m.key);
+        const aTop = (aKeys.includes('summary') || aKeys.includes('metric')) ? 0 : 1;
+        const bTop = (bKeys.includes('summary') || bKeys.includes('metric')) ? 0 : 1;
+        if (aTop !== bTop) return aTop - bTop;
+        return String(b.task.completedAt || '').localeCompare(String(a.task.completedAt || ''));
+      });
+
+      waitIncomplete.sort((a, b) => {
+        const aMissWho = a.hint.missing.some((m) => m.key === 'waitingOn') ? 0 : 1;
+        const bMissWho = b.hint.missing.some((m) => m.key === 'waitingOn') ? 0 : 1;
+        if (aMissWho !== bMissWho) return aMissWho - bMissWho;
+        return S.daysSince(b.task.waitingSince) - S.daysSince(a.task.waitingSince);
+      });
+
+      activeIncomplete.sort((a, b) => {
+        const aUrg = (a.task.priority === 'high' || (a.task.dueDate && a.task.dueDate < today)) ? 0 : 1;
+        const bUrg = (b.task.priority === 'high' || (b.task.dueDate && b.task.dueDate < today)) ? 0 : 1;
+        if (aUrg !== bUrg) return aUrg - bUrg;
+        return String(a.task.dueDate || '9999-99-99').localeCompare(String(b.task.dueDate || '9999-99-99'));
+      });
+
+      completeList.sort((a, b) => {
+        const ra = statusRank[a.status] != null ? statusRank[a.status] : 9;
+        const rb = statusRank[b.status] != null ? statusRank[b.status] : 9;
+        if (ra !== rb) return ra - rb;
+        return String(a.dueDate || '9999-99-99').localeCompare(String(b.dueDate || '9999-99-99'));
+      });
+
+      buckets = [
+        {
+          id: 'closure_done',
+          label: '缺結案 / 量化',
+          dotClass: 'overdue',
+          tasks: doneIncomplete.map((x) => x.task),
+          droppable: false,
+          showStatusBadge: true,
+          hideProjectBadge: false,
+          showAllClosureChips: true
+        },
+        {
+          id: 'closure_wait',
+          label: '缺等待追蹤',
+          dotClass: 'waiting',
+          tasks: waitIncomplete.map((x) => x.task),
+          droppable: false,
+          showStatusBadge: true,
+          hideProjectBadge: false,
+          showAllClosureChips: true
+        },
+        {
+          id: 'closure_active',
+          label: '缺目標 / 排程',
+          dotClass: 'review',
+          tasks: activeIncomplete.map((x) => x.task),
+          droppable: false,
+          showStatusBadge: true,
+          hideProjectBadge: false,
+          showAllClosureChips: true
+        },
+        {
+          id: 'closure_ok',
+          label: '閉環齊全',
+          dotClass: 'done',
+          tasks: completeList,
+          droppable: false,
+          showStatusBadge: true,
+          hideProjectBadge: false,
+          showAllClosureChips: true
+        }
+      ];
+    } else if (boardViewBy === 'person') {
+      const personRank = { waiting: 0, review: 1, ai_working: 2, todo: 3, done: 4 };
+      const pMap = new Map();
+      filtered.forEach((t) => {
+        const key = String(t.waitingOn || '').trim() || '未指定對象';
+        if (!pMap.has(key)) pMap.set(key, []);
+        pMap.get(key).push(t);
+      });
+      const pKeys = Array.from(pMap.keys()).sort((a, b) => {
+        if (a === '未指定對象') return 1;
+        if (b === '未指定對象') return -1;
+        const aList = pMap.get(a);
+        const bList = pMap.get(b);
+        const aWait = aList.filter((x) => x.status === 'waiting');
+        const bWait = bList.filter((x) => x.status === 'waiting');
+        if (bWait.length !== aWait.length) return bWait.length - aWait.length;
+        const aMaxWait = aWait.reduce((m, x) => Math.max(m, S.daysSince(x.waitingSince)), 0);
+        const bMaxWait = bWait.reduce((m, x) => Math.max(m, S.daysSince(x.waitingSince)), 0);
+        if (bMaxWait !== aMaxWait) return bMaxWait - aMaxWait;
+        const aActive = aList.filter((x) => x.status !== 'done').length;
+        const bActive = bList.filter((x) => x.status !== 'done').length;
+        if (bActive !== aActive) return bActive - aActive;
+        return bList.length - aList.length;
+      });
+      buckets = pKeys.map((pKey) => {
+        const colTasks = pMap.get(pKey).slice().sort((a, b) => {
+          const ra = personRank[a.status] != null ? personRank[a.status] : 9;
+          const rb = personRank[b.status] != null ? personRank[b.status] : 9;
+          if (ra !== rb) return ra - rb;
+          if (a.status === 'waiting' && b.status === 'waiting') {
+            const dw = S.daysSince(b.waitingSince) - S.daysSince(a.waitingSince);
+            if (dw !== 0) return dw;
+          }
+          return String(a.dueDate || '9999-99-99').localeCompare(String(b.dueDate || '9999-99-99'));
+        });
+        return {
+          id: 'person_' + pKey,
+          label: pKey,
+          dotClass: pKey === '未指定對象' ? 'todo' : 'person',
+          tasks: colTasks,
+          droppable: false,
+          showStatusBadge: true,
+          hideProjectBadge: false,
+          showAllClosureChips: false
+        };
+      });
     } else {
       const pMap = new Map();
       filtered.forEach((t) => {
@@ -1192,7 +1332,8 @@
           tasks: colTasks,
           droppable: false,
           showStatusBadge: true,
-          hideProjectBadge: true
+          hideProjectBadge: true,
+          showAllClosureChips: false
         };
       });
     }
@@ -1213,7 +1354,8 @@
 
     const board = $('kanban-board');
     if (!board) return;
-    board.classList.toggle('board-dim-project', boardViewBy === 'project');
+    board.classList.toggle('board-dim-project', boardViewBy === 'project' || boardViewBy === 'person');
+    board.classList.toggle('board-dim-closure', boardViewBy === 'closure');
 
     if (buckets.length === 0) {
       board.innerHTML = '<div class="empty-state">目前沒有符合篩選條件的任務。</div>';
@@ -1227,7 +1369,8 @@
         : b.tasks.map((t) => renderTaskCard(t, today, {
             draggable: b.droppable,
             showStatusBadge: b.showStatusBadge,
-            hideProjectBadge: b.hideProjectBadge
+            hideProjectBadge: b.hideProjectBadge,
+            showAllClosureChips: Boolean(b.showAllClosureChips)
           })).join('');
 
       return (
@@ -1334,10 +1477,25 @@
       bodyHtml = '<div class="claude-queue-badge">待 Claude 處理</div>';
     }
 
-    const closureHint = typeof S.getTaskClosureHints === 'function' ? S.getTaskClosureHints(t) : { cardTag: '' };
-    const hintBadge = closureHint.cardTag
-      ? '<span class="tag tag-hint">' + esc(closureHint.cardTag) + '</span>'
-      : '';
+    const closureHint = typeof S.getTaskClosureHints === 'function'
+      ? S.getTaskClosureHints(t)
+      : { missing: [], complete: true, cardTag: '' };
+    let hintBadge = '';
+    let closureChipsHtml = '';
+    if (options.showAllClosureChips) {
+      if (closureHint.complete) {
+        hintBadge = '<span class="tag tag-emerald">閉環齊全</span>';
+      } else if (closureHint.missing.length > 0) {
+        closureChipsHtml =
+          '<div class="closure-card-chips">' +
+            closureHint.missing.map((m) =>
+              '<button type="button" class="closure-card-chip" data-closure-task="' + esc(t.id) + '" data-closure-field="' + esc(m.fieldId) + '">' + esc(m.label) + '</button>'
+            ).join('') +
+          '</div>';
+      }
+    } else if (closureHint.cardTag) {
+      hintBadge = '<span class="tag tag-hint">' + esc(closureHint.cardTag) + '</span>';
+    }
 
     return (
       '<article class="task-card ' + (isRunningAI ? 'card-ai-loading ' : '') + agingClass + '" draggable="' + (isDraggable ? 'true' : 'false') + '" data-task-id="' + esc(t.id) + '">' +
@@ -1351,6 +1509,7 @@
         '</div>' +
         '<h3 class="task-card-title">' + esc(t.title) + '</h3>' +
         bodyHtml +
+        closureChipsHtml +
         '<div class="task-card-foot">' +
           dueHtml +
           relayBtn +
