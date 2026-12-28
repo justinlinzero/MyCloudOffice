@@ -3,7 +3,7 @@
   const AI = window.MCO.AI;
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
-  const APP_VERSION = 'V2.14';
+  const APP_VERSION = 'V2.14.1';
   const INBOX_DRAFT_KEY = 'mco_inbox_draft_v1';
   const WORKLOG_EDIT_DRAFT_KEY = 'mco_worklog_edit_draft_v1';
 
@@ -39,6 +39,7 @@
   let isSyncingCloud = false;
   let cloudSaveTimer = null;
   let cloudSyncUiState = 'idle';
+  let lastCloudAutoSyncAt = 0;
   let worklogFilter = 'today';
   let worklogSearch = '';
   let worklogShowAll = false;
@@ -5090,7 +5091,12 @@
     renderSettings();
     updateGlobalBadges();
     if (!options.fromCloud) {
-      scheduleCloudPush(800);
+      if (options.triggerAutoCloud && LS && LS.isConfigured(state.settings) && state.settings.cloudSyncEnabled) {
+        lastCloudAutoSyncAt = Date.now();
+        syncWithCloud({ mode: 'auto', silent: true });
+      } else if (!options.skipCloudPush) {
+        scheduleCloudPush(800);
+      }
     }
   }
 
@@ -5191,6 +5197,7 @@
     cloudSyncUiState = 'syncing';
     updateCloudSyncUI();
     try {
+      let diskMergedIntoLocal = false;
       // On PC with OneDrive connected, pull any fresh Claude Code changes before syncing with cloud
       if (FS && FS.isConnected() && !isSyncingFolder) {
         try {
@@ -5198,8 +5205,12 @@
           if (diff && diff.stateChanged) {
             const diskRes = await FS.syncFromFolder(state, buildInboxProposalFromFile);
             if (diskRes && diskRes.ok && diskRes.state) {
-              state = S.mergeStates(state, diskRes.state);
-              S.saveState(state);
+              const mergedDisk = S.mergeStates(state, diskRes.state);
+              if (!S.statesContentEqual(state, mergedDisk)) {
+                state = mergedDisk;
+                S.saveState(state);
+                diskMergedIntoLocal = true;
+              }
             }
           }
         } catch (diskErr) {
@@ -5230,9 +5241,12 @@
             if (!silent) showToast((res && res.message) || '雲端同步衝突，請稍後再試', 'error');
             return;
           }
+        } else if (diskMergedIntoLocal) {
+          await writeMergedToOneDriveIfConnected();
         }
         state.settings.cloudSyncRev = Number(res.rev || state.settings.cloudSyncRev || 0);
         state.settings.cloudSyncAt = res.updatedAt || new Date().toISOString();
+        lastCloudAutoSyncAt = Date.now();
         S.saveState(state);
         cloudSyncUiState = 'synced';
         return;
@@ -5256,11 +5270,13 @@
           }
           state.settings.cloudSyncRev = Number(initPush.rev || 1);
           state.settings.cloudSyncAt = initPush.updatedAt || new Date().toISOString();
+          lastCloudAutoSyncAt = Date.now();
           S.saveState(state);
           cloudSyncUiState = 'synced';
           if (!silent) showToast('已將本機進度初始化至雲端！', 'success');
         } else {
           cloudSyncUiState = 'synced';
+          lastCloudAutoSyncAt = Date.now();
           if (!silent) showToast('雲端尚無資料，開始新增工作後會自動同步', 'success');
         }
         return;
@@ -5272,7 +5288,7 @@
       let finalRev = Number(pullRes.rev || 0);
       let finalAt = pullRes.updatedAt || new Date().toISOString();
 
-      if (localChanged) {
+      if (localChanged || diskMergedIntoLocal) {
         state = merged;
         S.saveState(state);
         renderToday();
@@ -5280,6 +5296,8 @@
         renderReport();
         renderSettings();
         updateGlobalBadges();
+        await writeMergedToOneDriveIfConnected();
+      } else if (mode === 'manual' && FS && FS.isConnected()) {
         await writeMergedToOneDriveIfConnected();
       }
 
@@ -5293,6 +5311,7 @@
 
       state.settings.cloudSyncRev = finalRev;
       state.settings.cloudSyncAt = finalAt;
+      lastCloudAutoSyncAt = Date.now();
       S.saveState(state);
       cloudSyncUiState = 'synced';
 
@@ -5321,7 +5340,7 @@
     }
     folderHasUpdates = false;
     if (res.mode === 'loaded') {
-      applySyncedState(res.state);
+      applySyncedState(res.state, { triggerAutoCloud: true });
       showToast('已載入「' + res.folderName + '」既有資料！', 'success');
     } else {
       updateFolderSyncUI();
@@ -5338,7 +5357,7 @@
       return;
     }
     folderHasUpdates = false;
-    applySyncedState(res.state);
+    applySyncedState(res.state, { triggerAutoCloud: true });
     const extra = res.inboxImported > 0 ? '，並匯入 ' + res.inboxImported + ' 筆新訊息' : '';
     showToast('已重新連線並完成同步' + extra, 'success');
   }
@@ -5354,7 +5373,7 @@
         return;
       }
       folderHasUpdates = false;
-      applySyncedState(res.state);
+      applySyncedState(res.state, { triggerAutoCloud: true });
       if (res.inboxImported > 0) {
         showToast('已同步並匯入 ' + res.inboxImported + ' 筆收件匣新訊息！', 'success');
       } else if (isAuto) {
@@ -5372,6 +5391,10 @@
     checkSwUpdateThrottled();
     if (LS && LS.isConfigured(state.settings)) {
       refreshLinePending({ notifyOnIncrease: true });
+      if (state.settings && state.settings.cloudSyncEnabled && !isSyncingCloud && (Date.now() - lastCloudAutoSyncAt >= 20000)) {
+        lastCloudAutoSyncAt = Date.now();
+        syncWithCloud({ mode: 'auto', silent: true });
+      }
     }
     if (!FS || !FS.isConnected() || isSyncingFolder) return;
     const diff = await FS.checkExternalChanges();
@@ -5505,6 +5528,10 @@
       linePollTimer = setInterval(() => {
         if (!document.hidden && LS.isConfigured(state.settings)) {
           refreshLinePending({ notifyOnIncrease: true });
+          if (state.settings && state.settings.cloudSyncEnabled && !isSyncingCloud && (Date.now() - lastCloudAutoSyncAt >= 40000)) {
+            lastCloudAutoSyncAt = Date.now();
+            syncWithCloud({ mode: 'auto', silent: true });
+          }
         }
       }, 45000);
     }

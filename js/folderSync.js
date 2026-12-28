@@ -598,11 +598,17 @@
 
       const existing = await getFileIfExists(handle, STATE_FILE);
       if (existing) {
+        const S = window.MCO.Storage;
         const text = await existing.text();
         const parsed = JSON.parse(text);
-        const merged = mergeDiskStateWithLocalSettings(parsed, currentState && currentState.settings);
-        lastLoadedMtime = existing.lastModified || Date.now();
-        lastSyncAt = new Date().toISOString();
+        const diskState = mergeDiskStateWithLocalSettings(parsed, currentState && currentState.settings);
+        const merged = S.mergeStates(currentState, diskState);
+        if (!S.statesContentEqual(diskState, merged)) {
+          await writeCompanionFilesAndState(merged);
+        } else {
+          lastLoadedMtime = existing.lastModified || Date.now();
+          lastSyncAt = new Date().toISOString();
+        }
         return {
           ok: true,
           mode: 'loaded',
@@ -682,21 +688,24 @@
     }
     try {
       await ensureWorkspaceStructure(dirHandle);
+      const S = window.MCO.Storage;
       let nextState = currentState;
       let stateReloaded = false;
+      let diskBehind = false;
 
       const stateFile = await getFileIfExists(dirHandle, STATE_FILE);
       if (stateFile) {
         const text = await stateFile.text();
         const diskObj = JSON.parse(text);
-        nextState = mergeDiskStateWithLocalSettings(diskObj, currentState && currentState.settings);
+        const diskState = mergeDiskStateWithLocalSettings(diskObj, currentState && currentState.settings);
+        nextState = S.mergeStates(currentState, diskState);
+        diskBehind = !S.statesContentEqual(diskState, nextState);
         lastLoadedMtime = stateFile.lastModified || Date.now();
         stateReloaded = true;
       }
 
       const inboxDir = await dirHandle.getDirectoryHandle(INBOX_DIR, { create: true });
       const processedDir = await inboxDir.getDirectoryHandle(PROCESSED_DIR, { create: true });
-      const S = window.MCO.Storage;
       const pendingFiles = [];
       for await (const entry of inboxDir.values()) {
         if (isProcessableInboxEntry(entry)) {
@@ -758,7 +767,7 @@
       if (inboxImported > 0) {
         nextState.proposals = newProposals.concat(nextState.proposals || []);
         await writeCompanionFilesAndState(nextState);
-      } else if (!stateFile) {
+      } else if (!stateFile || diskBehind) {
         await writeCompanionFilesAndState(nextState);
       } else {
         lastSyncAt = new Date().toISOString();

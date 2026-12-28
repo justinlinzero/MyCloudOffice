@@ -1,6 +1,6 @@
 # MyCloudOffice
 
-**MyCloudOffice** 是一款公私分明、人機協作的個人雲端辦公室 PWA 網頁 App（目前為 **V2.14 一鍵批次交給 AI ＋ 四種時間基準 ＋ 自訂視角版**）。預設採用低眩光深色系，並支援頂部一鍵切換深／淺色與 **`?` 新手 SOP 圖示**。不需安裝 Node.js 或任何建置工具，網頁只是乾淨的操作面板，工作資料保存在公司本機同步的 **OneDrive 資料夾**，並可選用工作專用 Google Drive 私密檔實現 **手機 ↔ 公司電腦 ↔ Claude Code** 雙向自動同步。
+**MyCloudOffice** 是一款公私分明、人機協作的個人雲端辦公室 PWA 網頁 App（目前為 **V2.14.1 一鍵批次交給 AI ＋ 雙向同步強化版**）。預設採用低眩光深色系，並支援頂部一鍵切換深／淺色與 **`?` 新手 SOP 圖示**。不需安裝 Node.js 或任何建置工具，網頁只是乾淨的操作面板，工作資料保存在公司本機同步的 **OneDrive 資料夾**，並可選用工作專用 Google Drive 私密檔實現 **手機 ↔ 公司電腦 ↔ Claude Code** 雙向自動同步。
 
 ---
 
@@ -60,7 +60,7 @@
 ## 檔案結構
 
 - `index.html`、`styles.css`：主頁面、彈窗、響應式預設深色樣式與深／淺色一鍵切換（頂部 `☀` / `☾` 按鈕）及 `?` 新手 SOP 圖示。
-- `manifest.json`、`icon.svg`、`sw.js`：PWA 設定與離線快取（`mycloudoffice-v2.14`，繞過 HTTP 快取並在偵測新版後自動重載）。
+- `manifest.json`、`icon.svg`、`sw.js`：PWA 設定與離線快取（`mycloudoffice-v2.14.1`，繞過 HTTP 快取並在偵測新版後自動重載）。
 - `js/storage.js`：本機 `localStorage` 儲存、原稿日誌（`workLogs`）與日報產生器、示範資料、JSON 備份還原與 Markdown 脈絡打包。
 - `js/ai.js`：雙引擎 AI 核心（預設免金鑰內建試玩引擎＋可選接上 Gemini API）。
 - `js/folderSync.js`：File System Access API 本機資料夾雙向同步、`logs/YYYY-MM.md` 按月歸檔、`inbox/` 解析歸檔與 `CLAUDE.md` / `AI_QUEUE.md` / 交接指令產生器。
