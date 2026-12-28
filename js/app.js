@@ -3,7 +3,7 @@
   const AI = window.MCO.AI;
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
-  const APP_VERSION = 'V2.13.1';
+  const APP_VERSION = 'V2.14';
   const INBOX_DRAFT_KEY = 'mco_inbox_draft_v1';
   const WORKLOG_EDIT_DRAFT_KEY = 'mco_worklog_edit_draft_v1';
 
@@ -52,6 +52,7 @@
   let tableSortBy = 'default';
   let tableSortDir = 'asc';
   let pendingAiGuard = null;
+  let batchAiCandidates = [];
 
   const HELP_CONTENT = {
     briefing: {
@@ -94,6 +95,7 @@
         '右上角可切換「卡片 / 表格」：表格模式在桌機支援欄位排序與行內改狀態，在手機自動排成免橫向捲動的雙層易讀列。',
         '「輕重緩急」視角以高優先為「重要」、3 天內到期 / 逾期 / 久候 3 天以上為「緊急」自動排入四象限；點卡片或表格的「★」即可一鍵切換重要度。',
         '按「交給 AI」若卡片的目標與摘要全空，會溫和提醒一句可選補充重點或直接送出，避免 AI 資訊不足卻不卡住流程。',
+        '批次派工：當目前畫面有「待處理」任務時，點工具列「批次交給 AI」可一次勾選多張任務、寫一句共同說明並合併寫入 AI_QUEUE.md（一次貼給 Claude Code）。',
         '「依閉環」自動分成缺結案 / 量化、缺等待追蹤、缺目標 / 排程、閉環齊全 4 欄，點缺漏膠囊直跳該欄位補寫（選填、不阻擋存檔）。',
         '「依對象」依等待對象分組，方便打一通電話一次清完同一位窗口的所有待辦。'
       ]
@@ -1447,6 +1449,16 @@
     }
 
     const filtered = applyViewFilters(getFilteredTasks(), activeView);
+    const todoVisible = filtered.filter((t) => t.status === 'todo');
+    const batchAiBtn = $('batch-ai-btn');
+    if (batchAiBtn) {
+      if (todoVisible.length > 0) {
+        batchAiBtn.hidden = false;
+        batchAiBtn.textContent = '批次交給 AI (' + todoVisible.length + ')';
+      } else {
+        batchAiBtn.hidden = true;
+      }
+    }
     const activeTimeField = boardViewBy === 'time' ? (activeView.timeField || 'due') : 'due';
     const today = S.todayStr();
     const weekEnd = S.offsetDate(7);
@@ -2221,6 +2233,171 @@
     }, 60);
   }
 
+  function updateBatchAiSummary() {
+    const listEl = $('batch-ai-list');
+    const summaryEl = $('batch-ai-summary');
+    const confirmBtn = $('batch-ai-confirm-btn');
+    if (!listEl) return;
+    const checked = Array.from(listEl.querySelectorAll('input[type="checkbox"]:checked'));
+    const checkedIds = new Set(checked.map((c) => c.value));
+    const missingCount = batchAiCandidates.filter((t) => checkedIds.has(t.id) && needsAiDispatchGuard(t)).length;
+    if (summaryEl) {
+      let msg = '已勾選 ' + checked.length + ' / ' + batchAiCandidates.length + ' 項待處理任務';
+      if (missingCount > 0) {
+        msg += '（其中 ' + missingCount + ' 項尚缺目標/摘要，可直接派工或在下方補充）';
+      }
+      summaryEl.textContent = msg;
+    }
+    if (confirmBtn) {
+      confirmBtn.disabled = checked.length === 0;
+      confirmBtn.textContent = checked.length === 0 ? '確認派工' : '派工 (' + checked.length + ')';
+    }
+  }
+
+  function openBatchAiModal() {
+    const list = applyViewFilters(getFilteredTasks(), getActiveBoardView()).filter((t) => t.status === 'todo');
+    if (list.length === 0) {
+      showToast('目前畫面沒有「待處理」任務', 'error');
+      return;
+    }
+    batchAiCandidates = list;
+    const listEl = $('batch-ai-list');
+    if (listEl) {
+      listEl.innerHTML = list.map((t) => {
+        const missingTag = needsAiDispatchGuard(t)
+          ? '<span class="tag tag-hint">尚缺目標/摘要</span>'
+          : '';
+        const dueTag = t.dueDate ? '<span class="tag tag-slate">到期 ' + esc(t.dueDate) + '</span>' : '';
+        return (
+          '<label class="batch-ai-item">' +
+            '<input type="checkbox" value="' + esc(t.id) + '" checked>' +
+            '<div class="batch-ai-item-body">' +
+              '<div class="batch-ai-item-title">' + esc(t.title || '未命名任務') + '</div>' +
+              '<div class="batch-ai-item-meta">' +
+                '<span class="tag tag-blue">' + esc(t.project || '未分類') + '</span>' +
+                dueTag +
+                missingTag +
+              '</div>' +
+            '</div>' +
+          '</label>'
+        );
+      }).join('');
+    }
+    if ($('batch-ai-note')) $('batch-ai-note').value = '';
+    updateBatchAiSummary();
+    openOverlay('batch-ai-modal');
+  }
+
+  function buildBatchContextPack(tasks, sharedNote) {
+    const lines = [
+      '# MyCloudOffice 批次派工脈絡包（共 ' + tasks.length + ' 項）',
+      '',
+      '- **派工日期**：' + S.todayStr()
+    ];
+    if (sharedNote) {
+      lines.push('', '## 本次共同交辦說明', sharedNote);
+    }
+    lines.push('', '## 任務清單');
+    tasks.forEach((t, idx) => {
+      lines.push(
+        '',
+        '### ' + (idx + 1) + '. ' + (t.title || '未命名任務'),
+        '- **專案**：' + (t.project || '未分類') + '｜**優先級**：' + (t.priority || 'medium') + '｜**到期日**：' + (t.dueDate || '未定'),
+        '- **目標**：' + (t.goal || '尚未填寫'),
+        '- **背景限制**：' + (t.context || '尚未填寫'),
+        '- **進度摘要**：' + (t.summary || '尚未填寫'),
+        '- **阻塞點**：' + (t.blocker || '無')
+      );
+      if (t.rawSource) lines.push('- **來源脈絡**：' + t.rawSource);
+    });
+    if (Array.isArray(state.playbook) && state.playbook.length > 0) {
+      lines.push('', '## 個人 AI 職場手冊');
+      state.playbook.forEach((rule) => lines.push('- ' + rule));
+    }
+    lines.push('', '請依上述脈絡與職場手冊，逐項產出草稿與建議行動方案。');
+    return lines.join('\n');
+  }
+
+  async function executeBatchAiDispatch(selectedIds, sharedNote) {
+    const idSet = new Set(selectedIds || []);
+    const targets = state.tasks.filter((t) => idSet.has(t.id) && t.status === 'todo');
+    if (targets.length === 0) return;
+
+    const nowIso = new Date().toISOString();
+    targets.forEach((t) => {
+      if (sharedNote && !String(t.goal || '').trim()) {
+        t.goal = sharedNote;
+      }
+      t.status = 'ai_working';
+      t.updatedAt = nowIso;
+    });
+
+    if (isClaudeMode()) {
+      mobileStatusFilter = 'ai_working';
+      clearTimeout(folderSaveTimer);
+      S.saveState(state);
+      scheduleCloudPush(500);
+
+      if (FS && FS.isConnected()) {
+        const res = await FS.writeStateToFolder(state);
+        if (res && res.conflict) {
+          folderHasUpdates = true;
+          updateFolderSyncUI();
+          showToast('資料夾已有外部更新，請先點「同步資料夾」', 'error');
+        } else {
+          updateFolderSyncUI();
+          const prompt = FS.getClaudePrompt() + (sharedNote ? '\n\n本次補充要求：' + sharedNote : '');
+          copyToClipboard(prompt, '已將 ' + targets.length + ' 項任務寫入 AI_QUEUE.md 並複製合併指令！');
+        }
+      } else {
+        copyToClipboard(
+          buildBatchContextPack(targets, sharedNote),
+          '已將 ' + targets.length + ' 項任務移至「交給 AI」並複製合併脈絡包！'
+        );
+      }
+
+      renderBoard();
+      renderToday();
+      return;
+    }
+
+    targets.forEach((t) => processingTaskIds.add(t.id));
+    mobileStatusFilter = 'ai_working';
+    persist();
+    renderBoard();
+
+    let doneCount = 0;
+    let hadFallback = false;
+    for (const t of targets) {
+      const startTime = Date.now();
+      const result = await AI.processTaskForAI(t, state.playbook, state.settings);
+      const elapsed = Date.now() - startTime;
+      if (!AI.hasLiveKey(state.settings) && elapsed < 350) {
+        await new Promise((r) => setTimeout(r, 350 - elapsed));
+      }
+      processingTaskIds.delete(t.id);
+      t.aiDraft = result.aiDraft || t.aiDraft;
+      t.aiOptions = Array.isArray(result.aiOptions) ? result.aiOptions : [];
+      if (result.summary) t.summary = result.summary;
+      t.status = 'review';
+      t.updatedAt = new Date().toISOString();
+      if (result.fallbackReason) hadFallback = true;
+      doneCount += 1;
+      renderBoard();
+    }
+
+    mobileStatusFilter = 'review';
+    persist();
+    renderBoard();
+    renderToday();
+    showToast(
+      hadFallback
+        ? '已完成 ' + doneCount + ' 項草稿（部分改用內建引擎）'
+        : '已完成 ' + doneCount + ' 項 AI 草稿，移至「待我拍板」',
+      hadFallback ? 'error' : 'success'
+    );
+  }
+
   function moveTaskStatus(taskId, newStatus) {
     const task = state.tasks.find((t) => t.id === taskId);
     if (!task) return;
@@ -2925,7 +3102,7 @@
         '</div>' +
         '<div class="sop-step">' +
           '<h3>步驟 2：切換視角與人機看板</h3>' +
-          '<p>可切換「依狀態 / 輕重緩急 / 依時間（到期、更新、建立、完成）/ 依專案 / 依閉環 / 依對象」與右上角「卡片 / 表格」。點「+」自由新增篩選視角、點「管理」刪除或還原預設；在四象限或表格點「★」可一鍵切換重要度。按「交給 AI」若目標與摘要全空會溫和提醒，可補一句或直接送出。</p>' +
+          '<p>可切換「依狀態 / 輕重緩急 / 依時間（到期、更新、建立、完成）/ 依專案 / 依閉環 / 依對象」與右上角「卡片 / 表格」。點「+」自由新增篩選視角、點「管理」刪除或還原預設；在四象限或表格點「★」可一鍵切換重要度。點「批次交給 AI」可一次勾選多張待處理任務合併派工。</p>' +
         '</div>' +
         '<div class="sop-step">' +
           '<h3>步驟 3：下班一鍵出日報／週報</h3>' +
@@ -3907,6 +4084,37 @@
       renderBoard();
     });
     $('add-task-btn').addEventListener('click', () => openTaskModal(''));
+    const batchAiBtn = $('batch-ai-btn');
+    if (batchAiBtn) batchAiBtn.addEventListener('click', openBatchAiModal);
+    const batchAiList = $('batch-ai-list');
+    if (batchAiList) batchAiList.addEventListener('change', updateBatchAiSummary);
+    const batchSelectAllBtn = $('batch-ai-select-all-btn');
+    if (batchSelectAllBtn) {
+      batchSelectAllBtn.addEventListener('click', () => {
+        if (!batchAiList) return;
+        batchAiList.querySelectorAll('input[type="checkbox"]').forEach((cb) => { cb.checked = true; });
+        updateBatchAiSummary();
+      });
+    }
+    const batchClearAllBtn = $('batch-ai-clear-all-btn');
+    if (batchClearAllBtn) {
+      batchClearAllBtn.addEventListener('click', () => {
+        if (!batchAiList) return;
+        batchAiList.querySelectorAll('input[type="checkbox"]').forEach((cb) => { cb.checked = false; });
+        updateBatchAiSummary();
+      });
+    }
+    const batchConfirmBtn = $('batch-ai-confirm-btn');
+    if (batchConfirmBtn) {
+      batchConfirmBtn.addEventListener('click', () => {
+        if (!batchAiList) return;
+        const ids = Array.from(batchAiList.querySelectorAll('input[type="checkbox"]:checked')).map((cb) => cb.value);
+        if (ids.length === 0) return;
+        const note = $('batch-ai-note') ? $('batch-ai-note').value.trim() : '';
+        closeOverlay('batch-ai-modal');
+        executeBatchAiDispatch(ids, note);
+      });
+    }
 
     // Inline table status change
     document.addEventListener('change', (e) => {

@@ -18,7 +18,7 @@
       }
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="./styles.css?v=2.13.1">
+  <link rel="stylesheet" href="./styles.css?v=2.14">
 </head>
 <body>
   <header class="app-header">
@@ -207,6 +207,7 @@
             placeholder="搜尋任務或來源..."
             aria-label="搜尋任務或來源"
           >
+          <button type="button" class="btn btn-soft" id="batch-ai-btn" hidden>批次交給 AI</button>
           <button type="button" class="btn btn-primary" id="add-task-btn">新增任務</button>
         </div>
       </div>
@@ -531,7 +532,7 @@
               <h2 class="section-title">資料備份</h2>
             </div>
             <div class="btn-row-compact">
-              <span class="status-tag" id="app-version-tag">V2.13.1</span>
+              <span class="status-tag" id="app-version-tag">V2.14</span>
               <span class="status-tag" id="storage-usage-tag">容量計算中</span>
             </div>
           </div>
@@ -930,6 +931,38 @@
     </div>
   </div>
 
+  <!-- 彈窗：批次交給 AI -->
+  <div class="modal-backdrop" id="batch-ai-modal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="batch-ai-modal-title">
+      <div class="modal-head">
+        <h2 class="modal-title" id="batch-ai-modal-title">批次交給 AI</h2>
+        <button type="button" class="icon-close-btn" data-close-modal="batch-ai-modal" aria-label="關閉">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="batch-ai-head">
+          <span class="field-note" id="batch-ai-summary">已勾選 0 項待處理任務</span>
+          <div class="btn-row-compact">
+            <button type="button" class="btn btn-ghost btn-sm" id="batch-ai-select-all-btn">全選</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="batch-ai-clear-all-btn">全不選</button>
+          </div>
+        </div>
+        <div class="batch-ai-list" id="batch-ai-list"></div>
+        <label class="field" style="margin-top: 12px;">
+          <span class="field-label">本次共同交辦說明（選填）</span>
+          <textarea id="batch-ai-note" class="text-area-sm" rows="2" placeholder="例如：先各草擬 3 行內對內確認版本，不提報價金額（留空可直接派工）..."></textarea>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <div class="modal-foot-left">
+          <button type="button" class="btn btn-ghost" data-close-modal="batch-ai-modal">取消</button>
+        </div>
+        <div class="modal-foot-right">
+          <button type="button" class="btn btn-primary" id="batch-ai-confirm-btn">確認派工</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 彈窗：情境說明 / 新手 SOP -->
   <div class="modal-backdrop" id="help-modal" hidden>
     <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
@@ -1004,10 +1037,10 @@
   <!-- 通知吐司 -->
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
-  <script defer src="./js/storage.js?v=2.13.1"></script>
-  <script defer src="./js/ai.js?v=2.13.1"></script>
-  <script defer src="./js/folderSync.js?v=2.13.1"></script>
-  <script defer src="./js/lineSync.js?v=2.13.1"></script>
-  <script defer src="./js/app.js?v=2.13.1"></script>
+  <script defer src="./js/storage.js?v=2.14"></script>
+  <script defer src="./js/ai.js?v=2.14"></script>
+  <script defer src="./js/folderSync.js?v=2.14"></script>
+  <script defer src="./js/lineSync.js?v=2.14"></script>
+  <script defer src="./js/app.js?v=2.14"></script>
 </body>
 </html>
