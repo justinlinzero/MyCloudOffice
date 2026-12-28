@@ -18,7 +18,7 @@
       }
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="./styles.css?v=2.9">
+  <link rel="stylesheet" href="./styles.css?v=2.10">
 </head>
 <body>
   <header class="app-header">
@@ -96,6 +96,8 @@
             <button type="button" class="pill" data-source="共用資料夾">共用資料夾</button>
           </div>
 
+          <div class="inbox-project-pills" id="inbox-project-pills" role="group" aria-label="歸屬專案"></div>
+
           <textarea
             id="inbox-text"
             class="inbox-textarea"
@@ -103,11 +105,12 @@
             placeholder="貼上訊息、截圖，或直接記今日工作進度..."
           ></textarea>
 
-          <div class="log-tag-chips" id="inbox-tag-chips" role="group" aria-label="快速標籤">
-            <button type="button" class="tag-chip" data-insert-tag="#異常">#異常</button>
-            <button type="button" class="tag-chip" data-insert-tag="#決策">#決策</button>
-            <button type="button" class="tag-chip" data-insert-tag="#成果">#成果</button>
-            <button type="button" class="tag-chip" data-insert-tag="#待確認">#待確認</button>
+          <div class="log-tag-chips" id="inbox-tag-chips" role="group" aria-label="快速標籤"></div>
+
+          <div class="tag-add-row" id="inbox-tag-add-row" hidden>
+            <input type="text" id="inbox-new-tag-input" class="text-input tag-add-input" maxlength="24" placeholder="輸入新標籤（免打 #）...">
+            <button type="button" class="btn btn-primary btn-sm" id="inbox-new-tag-save-btn">加入</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="inbox-new-tag-cancel-btn">取消</button>
           </div>
 
           <div id="inbox-image-preview" class="image-preview-strip" hidden>
@@ -165,6 +168,11 @@
             <button type="button" class="help-btn" data-help="worklogs" aria-label="原稿日誌說明">?</button>
           </div>
           <div class="worklogs-head-controls">
+            <div class="view-dim-switch" id="worklogs-dim-switch" role="group" aria-label="日誌檢視維度">
+              <button type="button" class="pill active" data-worklog-group="project">依專案</button>
+              <button type="button" class="pill" data-worklog-group="date">依時間</button>
+              <button type="button" class="pill" data-worklog-group="tag">依標籤</button>
+            </div>
             <input
               type="search"
               id="worklogs-search"
@@ -174,15 +182,7 @@
             >
           </div>
         </div>
-        <div class="worklogs-filter-row" id="worklogs-filter-pills" role="group" aria-label="原稿篩選">
-          <button type="button" class="pill active" data-worklog-filter="today">今日</button>
-          <button type="button" class="pill" data-worklog-filter="month">本月</button>
-          <button type="button" class="pill" data-worklog-filter="all">全部</button>
-          <button type="button" class="pill" data-worklog-filter="#異常">#異常</button>
-          <button type="button" class="pill" data-worklog-filter="#成果">#成果</button>
-          <button type="button" class="pill" data-worklog-filter="#決策">#決策</button>
-          <button type="button" class="pill" data-worklog-filter="#待確認">#待確認</button>
-        </div>
+        <div class="worklogs-filter-row" id="worklogs-filter-pills" role="group" aria-label="原稿篩選"></div>
         <div id="worklogs-list" class="worklogs-list"></div>
       </section>
     </section>
@@ -193,6 +193,11 @@
         <div class="title-group">
           <h1 class="section-title">人機看板</h1>
           <button type="button" class="help-btn" data-help="board" aria-label="人機看板說明">?</button>
+          <div class="view-dim-switch" id="board-dim-switch" role="group" aria-label="看板檢視維度">
+            <button type="button" class="pill active" data-board-dim="status">依狀態</button>
+            <button type="button" class="pill" data-board-dim="time">依時間</button>
+            <button type="button" class="pill" data-board-dim="project">依專案</button>
+          </div>
         </div>
 
         <div class="board-controls">
@@ -372,6 +377,7 @@
             <button type="button" class="btn btn-secondary" id="folder-sync-btn" hidden>同步資料夾</button>
             <button type="button" class="btn btn-soft" id="folder-copy-claude-btn" hidden>複製指令</button>
             <button type="button" class="btn btn-soft" id="folder-copy-handoff-btn">交接指令</button>
+            <button type="button" class="btn btn-soft" id="folder-copy-weekly-btn">收斂指令</button>
             <button type="button" class="btn btn-danger-ghost" id="folder-disconnect-btn" hidden>中斷連結</button>
           </div>
         </article>
@@ -520,7 +526,7 @@
               <h2 class="section-title">資料備份</h2>
             </div>
             <div class="btn-row-compact">
-              <span class="status-tag" id="app-version-tag">V2.9</span>
+              <span class="status-tag" id="app-version-tag">V2.10</span>
               <span class="status-tag" id="storage-usage-tag">容量計算中</span>
             </div>
           </div>
@@ -873,10 +879,10 @@
   <!-- 通知吐司 -->
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
-  <script defer src="./js/storage.js?v=2.9"></script>
-  <script defer src="./js/ai.js?v=2.9"></script>
-  <script defer src="./js/folderSync.js?v=2.9"></script>
-  <script defer src="./js/lineSync.js?v=2.9"></script>
-  <script defer src="./js/app.js?v=2.9"></script>
+  <script defer src="./js/storage.js?v=2.10"></script>
+  <script defer src="./js/ai.js?v=2.10"></script>
+  <script defer src="./js/folderSync.js?v=2.10"></script>
+  <script defer src="./js/lineSync.js?v=2.10"></script>
+  <script defer src="./js/app.js?v=2.10"></script>
 </body>
 </html>

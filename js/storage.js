@@ -19,6 +19,8 @@
     low: { label: '低優先', tagClass: 'tag-slate' }
   };
 
+  const DEFAULT_LOG_TAGS = ['異常', '決策', '成果', '待確認'];
+
   function pad2(n) {
     return String(n).padStart(2, '0');
   }
@@ -52,6 +54,49 @@
       if (tag && !seen.has(tag)) {
         seen.add(tag);
         out.push(tag);
+      }
+    });
+    return out;
+  }
+
+  function normalizeTagName(raw) {
+    const cleaned = String(raw || '').trim().replace(/^#+/, '').trim();
+    if (!cleaned) return '';
+    const m = cleaned.match(/[\u4e00-\u9fffA-Za-z0-9_]+/);
+    return m ? m[0].slice(0, 20) : '';
+  }
+
+  function getLogTags(state) {
+    if (!state || !Array.isArray(state.customTags)) {
+      return DEFAULT_LOG_TAGS.slice();
+    }
+    const seen = new Set();
+    const out = [];
+    state.customTags.forEach((raw) => {
+      const t = normalizeTagName(raw);
+      if (t && !seen.has(t)) {
+        seen.add(t);
+        out.push(t);
+      }
+    });
+    return out;
+  }
+
+  function getAllProjects(state) {
+    const seen = new Set();
+    const out = [];
+    (state && Array.isArray(state.tasks) ? state.tasks : []).forEach((t) => {
+      const p = t && String(t.project || '').trim();
+      if (p && !seen.has(p)) {
+        seen.add(p);
+        out.push(p);
+      }
+    });
+    (state && Array.isArray(state.workLogs) ? state.workLogs : []).forEach((l) => {
+      const p = l && String(l.project || '').trim();
+      if (p && p !== '一般紀錄' && !seen.has(p)) {
+        seen.add(p);
+        out.push(p);
       }
     });
     return out;
@@ -695,6 +740,8 @@
         '常用對照：王經理＝採購部窗口；A 案＝年度設備更新案。'
       ],
       playbookUpdatedAt: '',
+      customTags: DEFAULT_LOG_TAGS.slice(),
+      customTagsUpdatedAt: '',
       deletedIds: {},
       workLogs: [
         {
@@ -759,6 +806,8 @@
       workLogs: [],
       playbook: [],
       playbookUpdatedAt: nowIso,
+      customTags: DEFAULT_LOG_TAGS.slice(),
+      customTagsUpdatedAt: nowIso,
       deletedIds: {},
       reportDraft: {
         mode: 'daily',
@@ -822,6 +871,8 @@
       workLogs: Array.isArray(state && state.workLogs) ? state.workLogs : [],
       playbook: Array.isArray(state && state.playbook) ? state.playbook : [],
       playbookUpdatedAt: (state && state.playbookUpdatedAt) || '',
+      customTags: getLogTags(state),
+      customTagsUpdatedAt: (state && state.customTagsUpdatedAt) || '',
       reportDraft: Object.assign({}, seed.reportDraft, (state && state.reportDraft) || {}),
       deletedIds: pruneDeletedIds(state && state.deletedIds)
     };
@@ -841,6 +892,7 @@
       proposals: sortById(st.proposals),
       workLogs: sortById(st.workLogs),
       playbook: Array.isArray(st.playbook) ? st.playbook : [],
+      customTags: getLogTags(st),
       reportDraft: Object.assign({}, seed.reportDraft, st.reportDraft || {}),
       deletedIds: delSorted
     });
@@ -868,6 +920,8 @@
         workLogs: Array.isArray(remoteState.workLogs) ? remoteState.workLogs.slice() : [],
         playbook: Array.isArray(remoteState.playbook) ? remoteState.playbook.slice() : seed.playbook,
         playbookUpdatedAt: remoteState.playbookUpdatedAt || remoteState.updatedAt || '',
+        customTags: Array.isArray(remoteState.customTags) ? getLogTags(remoteState) : DEFAULT_LOG_TAGS.slice(),
+        customTagsUpdatedAt: remoteState.customTagsUpdatedAt || remoteState.updatedAt || '',
         deletedIds: pruneDeletedIds(remoteState.deletedIds),
         reportDraft: Object.assign({}, seed.reportDraft, remoteState.reportDraft || {}),
         settings: localSettings
@@ -954,6 +1008,14 @@
       ? (remoteState.playbookUpdatedAt || remoteState.updatedAt || '')
       : ((localState && localState.playbookUpdatedAt) || '');
 
+    const localTagTs = String((localState && (localState.customTagsUpdatedAt || localState.updatedAt)) || '');
+    const remoteTagTs = String(remoteState.customTagsUpdatedAt || remoteState.updatedAt || '');
+    const useRemoteTags = Array.isArray(remoteState.customTags) && (!Array.isArray(localState && localState.customTags) || remoteTagTs > localTagTs);
+    const customTags = useRemoteTags ? getLogTags(remoteState) : getLogTags(localState);
+    const customTagsUpdatedAt = useRemoteTags
+      ? (remoteState.customTagsUpdatedAt || remoteState.updatedAt || '')
+      : ((localState && localState.customTagsUpdatedAt) || '');
+
     const localDraft = Object.assign({}, seed.reportDraft, (localState && localState.reportDraft) || {});
     const remoteDraft = Object.assign({}, seed.reportDraft, remoteState.reportDraft || {});
     const reportDraft = String(remoteDraft.updatedAt || '') > String(localDraft.updatedAt || '') ? remoteDraft : localDraft;
@@ -970,6 +1032,8 @@
       workLogs,
       playbook,
       playbookUpdatedAt,
+      customTags,
+      customTagsUpdatedAt,
       deletedIds: mergedDeleted,
       reportDraft,
       settings: localSettings
@@ -994,6 +1058,8 @@
         workLogs: Array.isArray(parsed.workLogs) ? parsed.workLogs : [],
         playbook: Array.isArray(parsed.playbook) ? parsed.playbook : fallback.playbook,
         playbookUpdatedAt: parsed.playbookUpdatedAt || '',
+        customTags: Array.isArray(parsed.customTags) ? getLogTags(parsed) : DEFAULT_LOG_TAGS.slice(),
+        customTagsUpdatedAt: parsed.customTagsUpdatedAt || '',
         deletedIds: (parsed.deletedIds && typeof parsed.deletedIds === 'object') ? parsed.deletedIds : {},
         reportDraft: Object.assign({}, fallback.reportDraft, parsed.reportDraft || {}),
         settings: Object.assign({}, fallback.settings, parsed.settings || {})
@@ -1141,6 +1207,8 @@
       workLogs: Array.isArray(parsed.workLogs) ? parsed.workLogs : [],
       playbook: Array.isArray(parsed.playbook) ? parsed.playbook : seed.playbook,
       playbookUpdatedAt: parsed.playbookUpdatedAt || '',
+      customTags: Array.isArray(parsed.customTags) ? getLogTags(parsed) : DEFAULT_LOG_TAGS.slice(),
+      customTagsUpdatedAt: parsed.customTagsUpdatedAt || '',
       deletedIds: (parsed.deletedIds && typeof parsed.deletedIds === 'object') ? parsed.deletedIds : {},
       reportDraft: Object.assign({}, seed.reportDraft, parsed.reportDraft || {}),
       settings: Object.assign({}, seed.settings, parsed.settings || {})
@@ -1154,6 +1222,7 @@
     STATUS_META,
     STATUS_ORDER,
     PRIORITY_META,
+    DEFAULT_LOG_TAGS,
     todayStr,
     nowTimeStr,
     offsetDate,
@@ -1162,6 +1231,9 @@
     getReportClosureAudit,
     genId,
     extractTagsFromText,
+    normalizeTagName,
+    getLogTags,
+    getAllProjects,
     detectProjectFromText,
     formatMonthLogsMarkdown,
     buildDailyReportText,

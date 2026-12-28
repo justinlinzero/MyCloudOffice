@@ -2342,3 +2342,188 @@ button {
     padding: 5px 10px;
   }
 }
+
+/* ==================== V2.10 Multi-View, Grouping & Custom Tags ==================== */
+.inbox-project-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.inbox-project-label {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+  margin-right: 2px;
+}
+
+.pill-xs {
+  padding: 4px 10px;
+  font-size: 0.82rem;
+}
+
+.tag-chip-action {
+  border-style: dashed;
+  color: var(--ink-muted);
+  background: transparent;
+}
+
+.tag-chip-action.active {
+  border-style: solid;
+  border-color: var(--primary-border);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.tag-chip-manage {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-color: var(--amber-border);
+  color: var(--ink);
+  cursor: default;
+}
+
+.tag-chip-manage:hover {
+  border-color: var(--amber-border);
+  color: var(--ink);
+  background: var(--surface-subtle);
+}
+
+.tag-chip-del {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: none;
+  background: var(--rose-soft);
+  color: var(--rose);
+  font-size: 0.82rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tag-chip-del:hover {
+  background: var(--rose-soft-hover);
+}
+
+.tag-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.tag-add-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 12px;
+  font-size: 0.9rem;
+}
+
+.view-dim-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--surface-subtle);
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.view-dim-switch .pill {
+  padding: 4px 11px;
+  font-size: 0.84rem;
+  border: none;
+  background: transparent;
+  color: var(--ink-secondary);
+}
+
+.view-dim-switch .pill:hover {
+  color: var(--ink);
+}
+
+.view-dim-switch .pill.active {
+  background: var(--primary);
+  color: #FFFFFF;
+}
+
+.worklog-group {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+}
+
+.worklog-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 16px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border);
+}
+
+.worklog-group-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.worklog-group-title {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.worklog-group-body {
+  display: flex;
+  flex-direction: column;
+}
+
+.worklog-group-body .worklog-item {
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  border-top: 1px solid var(--border);
+}
+
+.worklog-group-body .worklog-item:first-child {
+  border-top: none;
+}
+
+.col-dot.overdue { background: var(--rose); }
+.col-dot.week { background: var(--primary); }
+.col-dot.project { background: var(--primary); }
+
+.kanban-board.board-dim-project {
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+}
+
+@media (max-width: 860px) {
+  .kanban-board.board-dim-project {
+    display: block;
+  }
+
+  .board-toolbar .title-group {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 640px) {
+  .worklogs-head-controls {
+    flex-wrap: wrap;
+  }
+}

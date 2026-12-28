@@ -55,6 +55,16 @@
     ].join('\n');
   }
 
+  function getClaudeWeeklyConsolidationPrompt() {
+    return [
+      '請幫我做本週的 MyCloudOffice 資訊收斂整理（不要猜測、不編造數字、也絕不寫入廠商報價金額）：',
+      '1. 先讀取 22_MyCloudOffice/CLAUDE.md、state.json、BOARD.md、本月 logs/YYYY-MM.md，並檢查 20_inp/ 是否有本週新增檔案。',
+      '2. 檢視最近 7 天的原稿日誌（workLogs）：把歸在「一般紀錄」或專案名稱不一致（同義詞）的紀錄，統一校正專案歸屬，保留原始內容不刪改。',
+      '3. 把分散在各天的相關進度依專案／任務串成最新時間線摘要，回寫更新 state.json 的 tasks 與 BOARD.md（熱資料）。',
+      '4. 條列回報給我：本次整合了哪些分散事項、哪些任務在週報前還缺關鍵佐證／量化成果或等待確認，以及一份可直接用於例會的週報重點大綱。'
+    ].join('\n');
+  }
+
   /* ==================== IndexedDB Handle Storage ==================== */
   function openHandleDB() {
     return new Promise((resolve, reject) => {
@@ -159,6 +169,8 @@
       workLogs: Array.isArray(state.workLogs) ? state.workLogs : [],
       playbook: Array.isArray(state.playbook) ? state.playbook : [],
       playbookUpdatedAt: state.playbookUpdatedAt || '',
+      customTags: window.MCO.Storage.getLogTags(state),
+      customTagsUpdatedAt: state.customTagsUpdatedAt || '',
       deletedIds: (state.deletedIds && typeof state.deletedIds === 'object') ? state.deletedIds : {},
       reportDraft: Object.assign({
         mode: 'daily',
@@ -188,6 +200,8 @@
       workLogs: Array.isArray(diskObj.workLogs) ? diskObj.workLogs : [],
       playbook: Array.isArray(diskObj.playbook) ? diskObj.playbook : seed.playbook,
       playbookUpdatedAt: diskObj.playbookUpdatedAt || '',
+      customTags: Array.isArray(diskObj.customTags) ? S.getLogTags(diskObj) : S.DEFAULT_LOG_TAGS.slice(),
+      customTagsUpdatedAt: diskObj.customTagsUpdatedAt || '',
       deletedIds: (diskObj.deletedIds && typeof diskObj.deletedIds === 'object') ? diskObj.deletedIds : {},
       reportDraft: Object.assign({}, seed.reportDraft, diskObj.reportDraft || {}),
       settings: Object.assign({}, seed.settings, localSettings || {})
@@ -787,6 +801,7 @@
     getStatus,
     getClaudePrompt,
     getClaudeHandoffPrompt,
+    getClaudeWeeklyConsolidationPrompt,
     buildAIQueueMarkdown,
     buildClaudeInstructionsMd,
     parseInboxFileContent,

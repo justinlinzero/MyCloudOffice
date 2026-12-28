@@ -3,7 +3,7 @@
   const AI = window.MCO.AI;
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
-  const APP_VERSION = 'V2.9';
+  const APP_VERSION = 'V2.10';
   const INBOX_DRAFT_KEY = 'mco_inbox_draft_v1';
   const WORKLOG_EDIT_DRAFT_KEY = 'mco_worklog_edit_draft_v1';
 
@@ -44,6 +44,10 @@
   let worklogShowAll = false;
   let skipNextAutoLog = false;
   let reportClosureCollapsed = false;
+  let activeInboxProject = 'auto';
+  let isManagingTags = false;
+  let worklogGroupBy = 'project';
+  let boardViewBy = 'status';
 
   const HELP_CONTENT = {
     briefing: {
@@ -56,7 +60,8 @@
     inbox: {
       title: '萬用投遞箱',
       items: [
-        '先點選來源標籤（LINE / Teams / Outlook / 口述 / 共用資料夾），可順手點 #異常 / #決策 / #成果 / #待確認 快速標籤。',
+        '先點選來源標籤與歸屬專案膠囊（選「自動歸類」則依前綴/關鍵字判斷），避免相關紀錄分散在「一般紀錄」。',
+        '快速標籤支援手動「+ 標籤」、點「管理」刪除，在文字框輸入新的 #標籤 送出時也會自動收錄並跨裝置同步。',
         '按「記日誌」（或 Ctrl+Enter）原封不動存入原稿日誌（logs/YYYY-MM.md），不強迫建看板卡片。',
         '按「AI 整理」（或 Ctrl+Shift+Enter）會同時保留原稿日誌，並產生提案卡等你確認。'
       ]
@@ -64,9 +69,10 @@
     worklogs: {
       title: '原稿日誌（文檔 A）',
       items: [
+        '支援「依專案 / 依時間 / 依標籤」三種觀察角度，預設依專案把相關紀錄聚在同一張群組卡裡，右上角可一鍵「追加」。',
         '每一筆原始紀錄一字不改、按日期自動歸檔到公司 OneDrive 的 logs/YYYY-MM.md（冷資料）。',
         '熱資料（此刻最新狀態）留在看板與 BOARD.md，舊月份自動隔離，避免 AI 新舊資訊搞混。',
-        '支援關鍵字與 #標籤秒搜；也可以按「轉任務」將某筆原稿交給 AI 整理成待辦卡片。'
+        '篩選列會自動同步你的自訂 #標籤，支援秒搜與「轉任務」交給 AI 整理。'
       ]
     },
     proposals: {
@@ -79,8 +85,8 @@
     board: {
       title: '人機接力看板',
       items: [
-        '採 5 欄狀態驅動：待處理 → 交給 AI → 待我拍板 → 等對方回覆 → 已完成。',
-        '把任務拖進「交給 AI」或點擊按鈕，AI 會自動整理草稿與 3 個應對方案並移至「待我拍板」。',
+        '支援「依狀態 / 依時間 / 依專案」切換觀察角度；只有「依狀態」模式下可拖曳改變狀態。',
+        '狀態採 5 欄接力：待處理 → 交給 AI → 待我拍板 → 等對方回覆 → 已完成。',
         '在「等對方回覆」會自動計算等待天數，超過 3 天可一鍵「草擬催辦」。',
         '卡片與任務詳情會溫和提醒可補齊的欄位（選填，絕不阻擋存檔），方便未來報告閉環。'
       ]
@@ -115,8 +121,8 @@
       title: '資料夾同步說明',
       items: [
         '用 Edge 或 Chrome 直接連結公司本機已同步的 OneDrive 資料夾，免 IT 授權、不經任何外部伺服器，所有任務資料只留在你的公司環境裡。',
-        'V2.7 採冷熱分離：state.json / BOARD.md / AI_QUEUE.md 存放此刻最新狀態；logs/YYYY-MM.md 按月自動保存 100% 原始原稿（文檔 A）。API Key 絕對不會寫入資料夾。',
-        '首次連結或升級後，可點「交接指令」複製給公司版 Claude Code，請它把先前聊過的歷史進度同步回填到 logs/。',
+        '採冷熱分離：state.json / BOARD.md / AI_QUEUE.md 存放此刻最新狀態；logs/YYYY-MM.md 按月自動保存 100% 原始原稿（文檔 A）。API Key 絕對不會寫入資料夾。',
+        '首次連結或升級後，可點「交接指令」複製給公司版 Claude Code；每週週報前可點「收斂指令」讓 Claude Code 自動整理分散原稿與同義詞。',
         '可搭配微軟 Power Automate 將標記的 Outlook 信件或 Teams 訊息自動存進 inbox/，回到網頁按「同步收件匣」就會轉成待確認提案卡。'
       ]
     },
@@ -615,7 +621,8 @@
   function updateProjectDatalist() {
     const dl = $('project-datalist');
     if (!dl) return;
-    dl.innerHTML = S.getProjects(state)
+    const list = typeof S.getAllProjects === 'function' ? S.getAllProjects(state) : S.getProjects(state);
+    dl.innerHTML = list
       .map((p) => '<option value="' + esc(p) + '"></option>')
       .join('');
   }
@@ -730,9 +737,88 @@
     }).join('');
   }
 
+  function renderInboxProjectPills() {
+    const wrap = $('inbox-project-pills');
+    if (!wrap) return;
+    const projects = typeof S.getAllProjects === 'function' ? S.getAllProjects(state) : S.getProjects(state);
+    const list = projects.slice();
+    if (activeInboxProject !== 'auto' && !list.includes(activeInboxProject)) {
+      list.unshift(activeInboxProject);
+    }
+    const items = ['<span class="inbox-project-label">專案：</span>'];
+    items.push('<button type="button" class="pill pill-xs ' + (activeInboxProject === 'auto' ? 'active' : '') + '" data-inbox-project="auto">自動歸類</button>');
+    list.forEach((p) => {
+      items.push('<button type="button" class="pill pill-xs ' + (activeInboxProject === p ? 'active' : '') + '" data-inbox-project="' + esc(p) + '">' + esc(p) + '</button>');
+    });
+    wrap.innerHTML = items.join('');
+  }
+
+  function renderInboxTagChips() {
+    const wrap = $('inbox-tag-chips');
+    if (!wrap) return;
+    const tags = typeof S.getLogTags === 'function' ? S.getLogTags(state) : ['異常', '決策', '成果', '待確認'];
+    const parts = tags.map((t) => {
+      if (isManagingTags) {
+        return (
+          '<span class="tag-chip tag-chip-manage">' +
+            '<span>#' + esc(t) + '</span>' +
+            '<button type="button" class="tag-chip-del" data-delete-tag="' + esc(t) + '" aria-label="刪除標籤 ' + esc(t) + '">×</button>' +
+          '</span>'
+        );
+      }
+      return '<button type="button" class="tag-chip" data-insert-tag="#' + esc(t) + '">#' + esc(t) + '</button>';
+    });
+    parts.push('<button type="button" class="tag-chip tag-chip-action" data-open-add-tag="1">+ 標籤</button>');
+    parts.push('<button type="button" class="tag-chip tag-chip-action ' + (isManagingTags ? 'active' : '') + '" data-toggle-manage-tags="1">' + (isManagingTags ? '完成' : '管理') + '</button>');
+    wrap.innerHTML = parts.join('');
+  }
+
+  function autoRegisterTagsFromText(text) {
+    if (!S || typeof S.extractTagsFromText !== 'function' || typeof S.getLogTags !== 'function') return [];
+    const found = S.extractTagsFromText(text);
+    if (found.length === 0) return [];
+    const current = S.getLogTags(state);
+    const added = [];
+    found.forEach((raw) => {
+      const t = typeof S.normalizeTagName === 'function' ? S.normalizeTagName(raw) : raw;
+      if (t && !current.includes(t)) {
+        current.push(t);
+        added.push(t);
+      }
+    });
+    if (added.length > 0) {
+      state.customTags = current;
+      state.customTagsUpdatedAt = new Date().toISOString();
+    }
+    return added;
+  }
+
+  function addCustomLogTag(raw) {
+    const t = typeof S.normalizeTagName === 'function' ? S.normalizeTagName(raw) : String(raw || '').trim().replace(/^#+/, '');
+    if (!t) {
+      showToast('請輸入有效的標籤名稱（中英文或數字）', 'error');
+      return false;
+    }
+    const current = typeof S.getLogTags === 'function' ? S.getLogTags(state) : [];
+    if (current.includes(t)) {
+      showToast('標籤 #' + t + ' 已經存在');
+      return false;
+    }
+    current.push(t);
+    state.customTags = current;
+    state.customTagsUpdatedAt = new Date().toISOString();
+    persist();
+    renderInboxTagChips();
+    renderWorkLogs();
+    showToast('已新增標籤 #' + t, 'success');
+    return true;
+  }
+
   function renderToday() {
     updateGlobalBadges();
     renderBriefing();
+    renderInboxProjectPills();
+    renderInboxTagChips();
     renderProposals();
     renderTodayFocus();
     renderWorkLogs();
@@ -747,7 +833,9 @@
     const time = (entry && entry.time) || S.nowTimeStr();
     const source = (entry && entry.source) || activeSource || '手動';
     const tags = (entry && Array.isArray(entry.tags)) ? entry.tags : S.extractTagsFromText(text);
-    const project = (entry && entry.project) || S.detectProjectFromText(text, S.getProjects(state));
+    const knownProjects = typeof S.getAllProjects === 'function' ? S.getAllProjects(state) : S.getProjects(state);
+    const chosenProj = (entry && entry.project) || (activeInboxProject && activeInboxProject !== 'auto' ? activeInboxProject : '');
+    const project = chosenProj || S.detectProjectFromText(text, knownProjects);
     const log = {
       id: S.genId('log'),
       date,
@@ -763,14 +851,64 @@
     return log;
   }
 
+  function renderSingleWorkLogItem(log, opts) {
+    const options = opts || {};
+    const tags = Array.isArray(log.tags) ? log.tags : [];
+    const tagHtml = tags.map((t) => {
+      const cls = t === '異常' ? 'tag-rose' : (t === '待確認' ? 'tag-amber' : (t === '成果' ? 'tag-emerald' : 'tag-violet'));
+      return '<span class="tag ' + cls + '">#' + esc(t) + '</span>';
+    }).join('');
+    const imgHtml = log.imageDataUrl
+      ? '<img src="' + esc(log.imageDataUrl) + '" alt="日誌附圖" class="proposal-thumb" data-lightbox-src="' + esc(log.imageDataUrl) + '">'
+      : '';
+    const projBadge = options.hideProject
+      ? ''
+      : '<span class="tag tag-blue">' + esc(log.project || '一般紀錄') + '</span>';
+    return (
+      '<article class="worklog-item" data-log-id="' + esc(log.id) + '">' +
+        '<div class="worklog-head">' +
+          '<div class="worklog-meta">' +
+            '<span class="worklog-time">' + esc(log.date || '') + ' ' + esc(log.time || '') + '</span>' +
+            projBadge +
+            '<span class="tag tag-slate">' + esc(log.source || '手動') + '</span>' +
+            tagHtml +
+          '</div>' +
+          '<div class="worklog-actions">' +
+            '<button type="button" class="btn btn-secondary btn-sm" data-log-edit="' + esc(log.id) + '">編輯</button>' +
+            '<button type="button" class="btn btn-soft btn-sm" data-log-to-task="' + esc(log.id) + '">轉任務</button>' +
+            '<button type="button" class="btn btn-danger-ghost btn-sm" data-log-delete="' + esc(log.id) + '">刪除</button>' +
+          '</div>' +
+        '</div>' +
+        (log.text ? '<div class="worklog-text">' + esc(log.text) + '</div>' : '') +
+        imgHtml +
+      '</article>'
+    );
+  }
+
   function renderWorkLogs() {
     const list = $('worklogs-list');
     const countEl = $('worklogs-count');
     if (!list) return;
 
-    document.querySelectorAll('#worklogs-filter-pills .pill').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.worklogFilter === worklogFilter);
+    document.querySelectorAll('#worklogs-dim-switch .pill').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.worklogGroup === worklogGroupBy);
     });
+
+    const tagsList = typeof S.getLogTags === 'function' ? S.getLogTags(state) : ['異常', '決策', '成果', '待確認'];
+    if (worklogFilter.startsWith('#') && !tagsList.includes(worklogFilter.slice(1))) {
+      worklogFilter = 'today';
+    }
+    const filterWrap = $('worklogs-filter-pills');
+    if (filterWrap) {
+      const fBtns = [
+        { val: 'today', label: '今日' },
+        { val: 'month', label: '本月' },
+        { val: 'all', label: '全部' }
+      ].concat(tagsList.map((t) => ({ val: '#' + t, label: '#' + t })));
+      filterWrap.innerHTML = fBtns.map((f) =>
+        '<button type="button" class="pill ' + (worklogFilter === f.val ? 'active' : '') + '" data-worklog-filter="' + esc(f.val) + '">' + esc(f.label) + '</button>'
+      ).join('');
+    }
 
     const today = S.todayStr();
     const month = today.slice(0, 7);
@@ -810,43 +948,113 @@
       return;
     }
 
-    const limit = worklogShowAll ? filtered.length : 20;
+    const limit = worklogShowAll ? filtered.length : 30;
     const shown = filtered.slice(0, limit);
-    const cardsHtml = shown.map((log) => {
-      const tags = Array.isArray(log.tags) ? log.tags : [];
-      const tagHtml = tags.map((t) => {
-        const cls = t === '異常' ? 'tag-rose' : (t === '待確認' ? 'tag-amber' : (t === '成果' ? 'tag-emerald' : 'tag-violet'));
-        return '<span class="tag ' + cls + '">#' + esc(t) + '</span>';
-      }).join('');
-      const imgHtml = log.imageDataUrl
-        ? '<img src="' + esc(log.imageDataUrl) + '" alt="日誌附圖" class="proposal-thumb" data-lightbox-src="' + esc(log.imageDataUrl) + '">'
-        : '';
-      return (
-        '<article class="worklog-item" data-log-id="' + esc(log.id) + '">' +
-          '<div class="worklog-head">' +
-            '<div class="worklog-meta">' +
-              '<span class="worklog-time">' + esc(log.date || '') + ' ' + esc(log.time || '') + '</span>' +
-              '<span class="tag tag-blue">' + esc(log.project || '一般紀錄') + '</span>' +
-              '<span class="tag tag-slate">' + esc(log.source || '手動') + '</span>' +
-              tagHtml +
+    const groupsMap = new Map();
+
+    function pushGroup(key, log) {
+      if (!groupsMap.has(key)) groupsMap.set(key, []);
+      groupsMap.get(key).push(log);
+    }
+
+    if (worklogGroupBy === 'project') {
+      shown.forEach((log) => pushGroup(log.project || '一般紀錄', log));
+      const keys = Array.from(groupsMap.keys()).sort((a, b) => {
+        if (a === '一般紀錄') return 1;
+        if (b === '一般紀錄') return -1;
+        const aTop = groupsMap.get(a)[0];
+        const bTop = groupsMap.get(b)[0];
+        const cmpD = String((bTop && bTop.date) || '').localeCompare(String((aTop && aTop.date) || ''));
+        if (cmpD !== 0) return cmpD;
+        return String((bTop && (bTop.createdAt || bTop.time)) || '').localeCompare(String((aTop && (aTop.createdAt || aTop.time)) || ''));
+      });
+      const groupsHtml = keys.map((key) => {
+        const items = groupsMap.get(key);
+        return (
+          '<section class="worklog-group">' +
+            '<div class="worklog-group-head">' +
+              '<div class="worklog-group-title-wrap">' +
+                '<h3 class="worklog-group-title">' + esc(key) + '</h3>' +
+                '<span class="col-count">' + items.length + '</span>' +
+              '</div>' +
+              '<button type="button" class="btn btn-soft btn-sm" data-append-project="' + esc(key) + '">追加</button>' +
             '</div>' +
-            '<div class="worklog-actions">' +
-              '<button type="button" class="btn btn-secondary btn-sm" data-log-edit="' + esc(log.id) + '">編輯</button>' +
-              '<button type="button" class="btn btn-soft btn-sm" data-log-to-task="' + esc(log.id) + '">轉任務</button>' +
-              '<button type="button" class="btn btn-danger-ghost btn-sm" data-log-delete="' + esc(log.id) + '">刪除</button>' +
+            '<div class="worklog-group-body">' +
+              items.map((l) => renderSingleWorkLogItem(l, { hideProject: true })).join('') +
+            '</div>' +
+          '</section>'
+        );
+      }).join('');
+      const moreHtml = filtered.length > limit
+        ? '<div class="worklogs-more-wrap"><button type="button" class="btn btn-secondary btn-sm" id="worklogs-show-all-btn">顯示全部（共 ' + filtered.length + ' 筆）</button></div>'
+        : '';
+      list.innerHTML = groupsHtml + moreHtml;
+      return;
+    }
+
+    if (worklogGroupBy === 'date') {
+      shown.forEach((log) => pushGroup(log.date || today, log));
+      const keys = Array.from(groupsMap.keys()).sort((a, b) => b.localeCompare(a));
+      const groupsHtml = keys.map((dateKey) => {
+        const items = groupsMap.get(dateKey);
+        const parts = dateKey.split('-');
+        const label = parts.length === 3 ? dateKey + '（' + Number(parts[1]) + '/' + Number(parts[2]) + '）' : dateKey;
+        return (
+          '<section class="worklog-group">' +
+            '<div class="worklog-group-head">' +
+              '<div class="worklog-group-title-wrap">' +
+                '<h3 class="worklog-group-title">' + esc(label) + '</h3>' +
+                '<span class="col-count">' + items.length + '</span>' +
+              '</div>' +
+            '</div>' +
+            '<div class="worklog-group-body">' +
+              items.map((l) => renderSingleWorkLogItem(l, { hideProject: false })).join('') +
+            '</div>' +
+          '</section>'
+        );
+      }).join('');
+      const moreHtml = filtered.length > limit
+        ? '<div class="worklogs-more-wrap"><button type="button" class="btn btn-secondary btn-sm" id="worklogs-show-all-btn">顯示全部（共 ' + filtered.length + ' 筆）</button></div>'
+        : '';
+      list.innerHTML = groupsHtml + moreHtml;
+      return;
+    }
+
+    // worklogGroupBy === 'tag'
+    shown.forEach((log) => {
+      const tArr = Array.isArray(log.tags) && log.tags.length > 0 ? log.tags : S.extractTagsFromText(log.text);
+      if (tArr.length === 0) {
+        pushGroup('未標記', log);
+      } else {
+        tArr.forEach((t) => pushGroup(t, log));
+      }
+    });
+    const tagKeys = Array.from(groupsMap.keys()).sort((a, b) => {
+      if (a === '未標記') return 1;
+      if (b === '未標記') return -1;
+      return groupsMap.get(b).length - groupsMap.get(a).length;
+    });
+    const groupsHtml = tagKeys.map((tKey) => {
+      const items = groupsMap.get(tKey);
+      const displayTitle = tKey === '未標記' ? '未標記' : '#' + tKey;
+      return (
+        '<section class="worklog-group">' +
+          '<div class="worklog-group-head">' +
+            '<div class="worklog-group-title-wrap">' +
+              '<h3 class="worklog-group-title">' + esc(displayTitle) + '</h3>' +
+              '<span class="col-count">' + items.length + '</span>' +
             '</div>' +
           '</div>' +
-          (log.text ? '<div class="worklog-text">' + esc(log.text) + '</div>' : '') +
-          imgHtml +
-        '</article>'
+          '<div class="worklog-group-body">' +
+            items.map((l) => renderSingleWorkLogItem(l, { hideProject: false })).join('') +
+          '</div>' +
+        '</section>'
       );
     }).join('');
-
     const moreHtml = filtered.length > limit
       ? '<div class="worklogs-more-wrap"><button type="button" class="btn btn-secondary btn-sm" id="worklogs-show-all-btn">顯示全部（共 ' + filtered.length + ' 筆）</button></div>'
       : '';
-
-    list.innerHTML = cardsHtml + moreHtml;
+    list.innerHTML = groupsHtml + moreHtml;
   }
 
   /* ==================== Render: Kanban Board ==================== */
@@ -878,46 +1086,167 @@
       filterRow.innerHTML = btns.join('');
     }
 
-    const mobileStrip = $('mobile-status-strip');
-    if (mobileStrip) {
-      mobileStrip.innerHTML = S.STATUS_ORDER.map((sid) => {
-        const count = getFilteredTasks().filter((t) => t.status === sid).length;
-        return '<button type="button" class="pill ' + (mobileStatusFilter === sid ? 'active' : '') + '" data-mobile-status="' + sid + '">' +
-          esc(S.STATUS_META[sid].label) + ' (' + count + ')' +
-          '</button>';
-      }).join('');
-    }
+    document.querySelectorAll('#board-dim-switch .pill').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.boardDim === boardViewBy);
+    });
 
     const filtered = getFilteredTasks();
     const today = S.todayStr();
+    const weekEnd = S.offsetDate(7);
+    const statusRank = { review: 0, waiting: 1, ai_working: 2, todo: 3, done: 4 };
+    let buckets = [];
+
+    if (boardViewBy === 'status') {
+      buckets = S.STATUS_ORDER.map((statusId) => {
+        const meta = S.STATUS_META[statusId];
+        const colTasks = filtered.filter((t) => t.status === statusId);
+        if (statusId === 'waiting') {
+          colTasks.sort((a, b) => S.daysSince(b.waitingSince) - S.daysSince(a.waitingSince));
+        }
+        return {
+          id: statusId,
+          label: meta.label,
+          dotClass: meta.dot,
+          tasks: colTasks,
+          droppable: true,
+          showStatusBadge: false,
+          hideProjectBadge: false
+        };
+      });
+    } else if (boardViewBy === 'time') {
+      const doneTasks = filtered.filter((t) => t.status === 'done')
+        .sort((a, b) => String(b.completedAt || '').localeCompare(String(a.completedAt || '')));
+      const activeTasks = filtered.filter((t) => t.status !== 'done');
+      const byDueAsc = (a, b) => String(a.dueDate || '9999-99-99').localeCompare(String(b.dueDate || '9999-99-99'));
+      buckets = [
+        {
+          id: 'overdue',
+          label: '已逾期',
+          dotClass: 'overdue',
+          tasks: activeTasks.filter((t) => t.dueDate && t.dueDate < today).sort(byDueAsc),
+          droppable: false,
+          showStatusBadge: true,
+          hideProjectBadge: false
+        },
+        {
+          id: 'today',
+          label: '今天到期',
+          dotClass: 'review',
+          tasks: activeTasks.filter((t) => t.dueDate === today).sort(byDueAsc),
+          droppable: false,
+          showStatusBadge: true,
+          hideProjectBadge: false
+        },
+        {
+          id: 'week',
+          label: '本週內',
+          dotClass: 'week',
+          tasks: activeTasks.filter((t) => t.dueDate && t.dueDate > today && t.dueDate <= weekEnd).sort(byDueAsc),
+          droppable: false,
+          showStatusBadge: true,
+          hideProjectBadge: false
+        },
+        {
+          id: 'later',
+          label: '較遠 / 未定',
+          dotClass: 'todo',
+          tasks: activeTasks.filter((t) => !t.dueDate || t.dueDate > weekEnd).sort(byDueAsc),
+          droppable: false,
+          showStatusBadge: true,
+          hideProjectBadge: false
+        },
+        {
+          id: 'done',
+          label: '已完成',
+          dotClass: 'done',
+          tasks: doneTasks,
+          droppable: false,
+          showStatusBadge: false,
+          hideProjectBadge: false
+        }
+      ];
+    } else {
+      const pMap = new Map();
+      filtered.forEach((t) => {
+        const key = t.project || '一般工作';
+        if (!pMap.has(key)) pMap.set(key, []);
+        pMap.get(key).push(t);
+      });
+      const pKeys = Array.from(pMap.keys()).sort((a, b) => {
+        const aActive = pMap.get(a).filter((x) => x.status !== 'done').length;
+        const bActive = pMap.get(b).filter((x) => x.status !== 'done').length;
+        if (bActive !== aActive) return bActive - aActive;
+        return pMap.get(b).length - pMap.get(a).length;
+      });
+      buckets = pKeys.map((pKey) => {
+        const colTasks = pMap.get(pKey).slice().sort((a, b) => {
+          const ra = statusRank[a.status] != null ? statusRank[a.status] : 9;
+          const rb = statusRank[b.status] != null ? statusRank[b.status] : 9;
+          if (ra !== rb) return ra - rb;
+          return String(a.dueDate || '9999-99-99').localeCompare(String(b.dueDate || '9999-99-99'));
+        });
+        return {
+          id: 'proj_' + pKey,
+          label: pKey,
+          dotClass: 'project',
+          tasks: colTasks,
+          droppable: false,
+          showStatusBadge: true,
+          hideProjectBadge: true
+        };
+      });
+    }
+
+    if (buckets.length > 0 && !buckets.some((b) => b.id === mobileStatusFilter)) {
+      const firstNonEmpty = buckets.find((b) => b.tasks.length > 0);
+      mobileStatusFilter = firstNonEmpty ? firstNonEmpty.id : buckets[0].id;
+    }
+
+    const mobileStrip = $('mobile-status-strip');
+    if (mobileStrip) {
+      mobileStrip.innerHTML = buckets.map((b) =>
+        '<button type="button" class="pill ' + (mobileStatusFilter === b.id ? 'active' : '') + '" data-mobile-status="' + esc(b.id) + '">' +
+          esc(b.label) + ' (' + b.tasks.length + ')' +
+        '</button>'
+      ).join('');
+    }
+
     const board = $('kanban-board');
     if (!board) return;
+    board.classList.toggle('board-dim-project', boardViewBy === 'project');
 
-    board.innerHTML = S.STATUS_ORDER.map((statusId) => {
-      const meta = S.STATUS_META[statusId];
-      const colTasks = filtered.filter((t) => t.status === statusId);
-      if (statusId === 'waiting') {
-        colTasks.sort((a, b) => S.daysSince(b.waitingSince) - S.daysSince(a.waitingSince));
-      }
-      const cardsHtml = colTasks.length === 0
-        ? '<div class="empty-state" style="padding:18px 12px;font-size:0.88rem;">拖曳任務至此</div>'
-        : colTasks.map((t) => renderTaskCard(t, today)).join('');
+    if (buckets.length === 0) {
+      board.innerHTML = '<div class="empty-state">目前沒有符合篩選條件的任務。</div>';
+      return;
+    }
+
+    board.innerHTML = buckets.map((b) => {
+      const emptyLabel = b.droppable ? '拖曳任務至此' : '目前無項目';
+      const cardsHtml = b.tasks.length === 0
+        ? '<div class="empty-state" style="padding:18px 12px;font-size:0.88rem;">' + emptyLabel + '</div>'
+        : b.tasks.map((t) => renderTaskCard(t, today, {
+            draggable: b.droppable,
+            showStatusBadge: b.showStatusBadge,
+            hideProjectBadge: b.hideProjectBadge
+          })).join('');
 
       return (
-        '<div class="kanban-column ' + (mobileStatusFilter === statusId ? 'mobile-active' : '') + '" data-status="' + statusId + '">' +
+        '<div class="kanban-column ' + (mobileStatusFilter === b.id ? 'mobile-active' : '') + '" data-status="' + esc(b.id) + '">' +
           '<div class="col-head">' +
             '<div class="col-title-wrap">' +
-              '<span class="col-dot ' + meta.dot + '"></span>' +
-              '<h2 class="col-title">' + esc(meta.label) + '</h2>' +
+              '<span class="col-dot ' + esc(b.dotClass) + '"></span>' +
+              '<h2 class="col-title">' + esc(b.label) + '</h2>' +
             '</div>' +
-            '<span class="col-count">' + colTasks.length + '</span>' +
+            '<span class="col-count">' + b.tasks.length + '</span>' +
           '</div>' +
           '<div class="col-cards">' + cardsHtml + '</div>' +
         '</div>'
       );
     }).join('');
 
-    bindKanbanDragDrop();
+    if (boardViewBy === 'status') {
+      bindKanbanDragDrop();
+    }
   }
 
   function getFilteredTasks() {
@@ -944,9 +1273,18 @@
     });
   }
 
-  function renderTaskCard(t, today) {
+  function renderTaskCard(t, today, opts) {
+    const options = opts || {};
     const isRunningAI = processingTaskIds.has(t.id);
     const isQueuedClaude = t.status === 'ai_working' && !isRunningAI;
+    const statusMeta = S.STATUS_META[t.status] || S.STATUS_META.todo;
+    const statusBadge = options.showStatusBadge
+      ? '<span class="tag ' + statusMeta.tagClass + '">' + esc(statusMeta.label) + '</span>'
+      : '';
+    const projectBadge = options.hideProjectBadge
+      ? ''
+      : '<span class="tag tag-blue">' + esc(t.project || '未分類') + '</span>';
+    const isDraggable = options.draggable !== false;
     const sourceTags = (t.sources || []).slice(0, 2).map((src) =>
       '<span class="tag tag-slate">' + esc(src) + '</span>'
     ).join('');
@@ -1002,9 +1340,10 @@
       : '';
 
     return (
-      '<article class="task-card ' + (isRunningAI ? 'card-ai-loading ' : '') + agingClass + '" draggable="true" data-task-id="' + esc(t.id) + '">' +
+      '<article class="task-card ' + (isRunningAI ? 'card-ai-loading ' : '') + agingClass + '" draggable="' + (isDraggable ? 'true' : 'false') + '" data-task-id="' + esc(t.id) + '">' +
         '<div class="task-card-tags">' +
-          '<span class="tag tag-blue">' + esc(t.project || '未分類') + '</span>' +
+          statusBadge +
+          projectBadge +
           sourceTags +
           prioBadge +
           waitBadge +
@@ -1841,6 +2180,7 @@
         localStorage.setItem(INBOX_DRAFT_KEY, JSON.stringify({
           text,
           source: activeSource,
+          project: activeInboxProject,
           savedAt: new Date().toISOString()
         }));
       }
@@ -1867,6 +2207,10 @@
       if (parsed && typeof parsed.text === 'string' && parsed.text.trim()) {
         ta.value = parsed.text;
         if (parsed.source) setInboxSource(parsed.source);
+        if (parsed.project) {
+          activeInboxProject = parsed.project;
+          renderInboxProjectPills();
+        }
         return true;
       }
     } catch (err) {
@@ -2102,6 +2446,74 @@
         return;
       }
 
+      const boardDimBtn = e.target.closest('[data-board-dim]');
+      if (boardDimBtn) {
+        boardViewBy = boardDimBtn.dataset.boardDim || 'status';
+        renderBoard();
+        return;
+      }
+
+      const inboxProjBtn = e.target.closest('[data-inbox-project]');
+      if (inboxProjBtn) {
+        activeInboxProject = inboxProjBtn.dataset.inboxProject || 'auto';
+        renderInboxProjectPills();
+        if ($('inbox-text') && $('inbox-text').value.trim()) saveInboxDraft();
+        return;
+      }
+
+      const addTagOpenBtn = e.target.closest('[data-open-add-tag]');
+      if (addTagOpenBtn) {
+        const row = $('inbox-tag-add-row');
+        const input = $('inbox-new-tag-input');
+        if (row) row.hidden = false;
+        if (input) {
+          input.value = '';
+          input.focus();
+        }
+        return;
+      }
+
+      const toggleManageBtn = e.target.closest('[data-toggle-manage-tags]');
+      if (toggleManageBtn) {
+        isManagingTags = !isManagingTags;
+        renderInboxTagChips();
+        return;
+      }
+
+      const delTagBtn = e.target.closest('[data-delete-tag]');
+      if (delTagBtn) {
+        const targetTag = delTagBtn.dataset.deleteTag;
+        const current = typeof S.getLogTags === 'function' ? S.getLogTags(state) : [];
+        state.customTags = current.filter((t) => t !== targetTag);
+        state.customTagsUpdatedAt = new Date().toISOString();
+        if (worklogFilter === '#' + targetTag) worklogFilter = 'today';
+        persist();
+        renderInboxTagChips();
+        renderWorkLogs();
+        showToast('已刪除標籤 #' + targetTag);
+        return;
+      }
+
+      const wlGroupBtn = e.target.closest('[data-worklog-group]');
+      if (wlGroupBtn) {
+        worklogGroupBy = wlGroupBtn.dataset.worklogGroup || 'project';
+        renderWorkLogs();
+        return;
+      }
+
+      const appendProjBtn = e.target.closest('[data-append-project]');
+      if (appendProjBtn) {
+        const proj = appendProjBtn.dataset.appendProject || 'auto';
+        activeInboxProject = proj === '一般紀錄' ? 'auto' : proj;
+        renderInboxProjectPills();
+        const dzEl = $('inbox-dropzone');
+        if (dzEl) dzEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const ta = $('inbox-text');
+        if (ta) setTimeout(() => ta.focus(), 180);
+        showToast(proj === '一般紀錄' ? '已回到投遞箱' : '已鎖定「' + proj + '」，可直接追加日誌');
+        return;
+      }
+
       const delRuleBtn = e.target.closest('[data-delete-rule]');
       if (delRuleBtn) {
         const idx = Number(delRuleBtn.dataset.deleteRule);
@@ -2301,6 +2713,39 @@
 
     $('inbox-voice-btn').addEventListener('click', toggleVoiceInput);
 
+    const newTagSaveBtn = $('inbox-new-tag-save-btn');
+    const newTagCancelBtn = $('inbox-new-tag-cancel-btn');
+    const newTagInput = $('inbox-new-tag-input');
+    const newTagRow = $('inbox-tag-add-row');
+    if (newTagSaveBtn && newTagInput && newTagRow) {
+      newTagSaveBtn.addEventListener('click', () => {
+        if (addCustomLogTag(newTagInput.value)) {
+          newTagInput.value = '';
+          newTagRow.hidden = true;
+        }
+      });
+    }
+    if (newTagCancelBtn && newTagInput && newTagRow) {
+      newTagCancelBtn.addEventListener('click', () => {
+        newTagInput.value = '';
+        newTagRow.hidden = true;
+      });
+    }
+    if (newTagInput && newTagRow) {
+      newTagInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          if (addCustomLogTag(newTagInput.value)) {
+            newTagInput.value = '';
+            newTagRow.hidden = true;
+          }
+        } else if (e.key === 'Escape') {
+          newTagInput.value = '';
+          newTagRow.hidden = true;
+        }
+      });
+    }
+
     const wlSearchEl = $('worklogs-search');
     if (wlSearchEl) {
       wlSearchEl.addEventListener('input', (e) => {
@@ -2351,14 +2796,17 @@
         log.source = $('worklog-edit-source').value || log.source || '手動';
         log.text = nextText;
         log.tags = S.extractTagsFromText(nextText);
+        const addedTags = autoRegisterTagsFromText(nextText);
         const manualProj = $('worklog-edit-project').value.trim();
-        log.project = manualProj || S.detectProjectFromText(nextText, S.getProjects(state));
+        log.project = manualProj || S.detectProjectFromText(nextText, typeof S.getAllProjects === 'function' ? S.getAllProjects(state) : S.getProjects(state));
         log.updatedAt = new Date().toISOString();
         persist();
         clearWorklogEditDraft();
         closeOverlay('worklog-modal');
+        renderInboxProjectPills();
+        renderInboxTagChips();
         renderWorkLogs();
-        showToast('已更新原稿日誌', 'success');
+        showToast(addedTags.length ? '已更新原稿日誌（新增標籤 #' + addedTags.join(' #') + '）' : '已更新原稿日誌', 'success');
       });
     }
 
@@ -2371,6 +2819,7 @@
           $('inbox-text').focus();
           return;
         }
+        const addedTags = autoRegisterTagsFromText(text);
         appendWorkLog({
           text,
           source: activeSource,
@@ -2381,7 +2830,8 @@
         clearInboxDraft();
         setInboxImage('');
         renderToday();
-        showToast(FS && FS.isConnected() ? '已存入原稿日誌（同步歸檔 logs/）' : '已存入原稿日誌', 'success');
+        const tagNote = addedTags.length ? '（新增標籤 #' + addedTags.join(' #') + '）' : '';
+        showToast((FS && FS.isConnected() ? '已存入原稿日誌（同步歸檔 logs/）' : '已存入原稿日誌') + tagNote, 'success');
         flushPendingSwReloadIfSafe();
       });
     }
@@ -2397,6 +2847,7 @@
       btn.disabled = true;
       btn.textContent = '整理中…';
 
+      const addedTags = autoRegisterTagsFromText(text);
       if (!skipNextAutoLog) {
         appendWorkLog({
           text,
@@ -2432,7 +2883,8 @@
       if (parsed.fallbackReason) {
         showToast('雲端 AI 異常，已用內建引擎產生提案（原稿已保留）', 'error');
       } else {
-        showToast('已產生 AI 提案卡並保留原稿日誌！', 'success');
+        const tagNote = addedTags.length ? '（新增標籤 #' + addedTags.join(' #') + '）' : '';
+        showToast('已產生 AI 提案卡並保留原稿日誌！' + tagNote, 'success');
       }
       flushPendingSwReloadIfSafe();
     });
@@ -2850,6 +3302,13 @@
       if (!FS || typeof FS.getClaudeHandoffPrompt !== 'function') return;
       copyToClipboard(FS.getClaudeHandoffPrompt(), '已複製 Claude Code 交接指令');
     });
+    const weeklyBtn = $('folder-copy-weekly-btn');
+    if (weeklyBtn) {
+      weeklyBtn.addEventListener('click', () => {
+        if (!FS || typeof FS.getClaudeWeeklyConsolidationPrompt !== 'function') return;
+        copyToClipboard(FS.getClaudeWeeklyConsolidationPrompt(), '已複製週收斂指令，請貼給公司 Claude Code');
+      });
+    }
     $('folder-disconnect-btn').addEventListener('click', async () => {
       if (!FS) return;
       clearTimeout(folderSaveTimer);
