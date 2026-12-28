@@ -3,7 +3,9 @@
   const AI = window.MCO.AI;
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
-  const APP_VERSION = 'V2.8.1';
+  const APP_VERSION = 'V2.8.2';
+  const INBOX_DRAFT_KEY = 'mco_inbox_draft_v1';
+  const WORKLOG_EDIT_DRAFT_KEY = 'mco_worklog_edit_draft_v1';
 
   let state = S.loadState();
   let activeTab = 'today';
@@ -32,6 +34,7 @@
   let linePollTimer = null;
   let swRegistration = null;
   let swReloading = false;
+  let swUpdatePending = false;
   let lastSwCheckAt = 0;
   let isSyncingCloud = false;
   let cloudSaveTimer = null;
@@ -438,6 +441,9 @@
     el.hidden = true;
     const idx = overlayStack.lastIndexOf(id);
     if (idx !== -1) overlayStack.splice(idx, 1);
+    if (id === 'worklog-modal') {
+      clearWorklogEditDraft();
+    }
 
     if (!options.fromPop && !options.skipHistoryBack) {
       try {
@@ -449,6 +455,7 @@
         if (ignorePopCount > 0) ignorePopCount -= 1;
       }
     }
+    flushPendingSwReloadIfSafe();
   }
 
   function handlePopState(event) {
@@ -1710,6 +1717,7 @@
       }
       const sep = baseText && !baseText.endsWith('\n') ? '\n' : '';
       $('inbox-text').value = baseText + sep + finalSegment + interim;
+      saveInboxDraft();
     };
 
     recognition.onerror = (event) => {
@@ -1729,6 +1737,114 @@
     } catch (err) {
       isRecording = false;
       showToast('無法啟動麥克風', 'error');
+    }
+  }
+
+  function saveInboxDraft() {
+    const ta = $('inbox-text');
+    if (!ta) return;
+    const text = ta.value || '';
+    try {
+      if (!text.trim()) {
+        localStorage.removeItem(INBOX_DRAFT_KEY);
+      } else {
+        localStorage.setItem(INBOX_DRAFT_KEY, JSON.stringify({
+          text,
+          source: activeSource,
+          savedAt: new Date().toISOString()
+        }));
+      }
+    } catch (err) {
+      // Ignore storage errors
+    }
+  }
+
+  function clearInboxDraft() {
+    try {
+      localStorage.removeItem(INBOX_DRAFT_KEY);
+    } catch (err) {
+      // Ignore storage errors
+    }
+  }
+
+  function restoreInboxDraft() {
+    const ta = $('inbox-text');
+    if (!ta) return false;
+    try {
+      const raw = localStorage.getItem(INBOX_DRAFT_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.text === 'string' && parsed.text.trim()) {
+        ta.value = parsed.text;
+        if (parsed.source) setInboxSource(parsed.source);
+        return true;
+      }
+    } catch (err) {
+      // Ignore malformed draft
+    }
+    return false;
+  }
+
+  function saveWorklogEditDraft() {
+    const modal = $('worklog-modal');
+    const idEl = $('worklog-edit-id');
+    if (!modal || modal.hidden || !idEl || !idEl.value) return;
+    try {
+      localStorage.setItem(WORKLOG_EDIT_DRAFT_KEY, JSON.stringify({
+        id: idEl.value,
+        date: $('worklog-edit-date').value || '',
+        time: $('worklog-edit-time').value || '',
+        project: $('worklog-edit-project').value || '',
+        source: $('worklog-edit-source').value || '手動',
+        text: $('worklog-edit-text').value || '',
+        savedAt: new Date().toISOString()
+      }));
+    } catch (err) {
+      // Ignore storage errors
+    }
+  }
+
+  function clearWorklogEditDraft() {
+    try {
+      localStorage.removeItem(WORKLOG_EDIT_DRAFT_KEY);
+    } catch (err) {
+      // Ignore storage errors
+    }
+  }
+
+  function restoreWorklogEditDraft() {
+    try {
+      const raw = localStorage.getItem(WORKLOG_EDIT_DRAFT_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !parsed.id) return false;
+      const exists = (state.workLogs || []).some((x) => x && x.id === parsed.id);
+      if (!exists) {
+        clearWorklogEditDraft();
+        return false;
+      }
+      openWorkLogEditModal(parsed.id);
+      if (parsed.date) $('worklog-edit-date').value = parsed.date;
+      if (parsed.time) $('worklog-edit-time').value = parsed.time;
+      if (typeof parsed.project === 'string') $('worklog-edit-project').value = parsed.project;
+      if (parsed.source) $('worklog-edit-source').value = parsed.source;
+      if (typeof parsed.text === 'string') $('worklog-edit-text').value = parsed.text;
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  function hasActiveUnsavedDraft() {
+    const ta = $('inbox-text');
+    return Boolean((ta && ta.value.trim()) || overlayStack.length > 0);
+  }
+
+  function flushPendingSwReloadIfSafe() {
+    if (swUpdatePending && !swReloading && !hasActiveUnsavedDraft()) {
+      swReloading = true;
+      showToast('正在套用最新版本...', 'success');
+      setTimeout(() => window.location.reload(), 250);
     }
   }
 
@@ -1916,6 +2032,7 @@
           if (!cur.includes(tag)) {
             const prefix = cur && !/\s$/.test(cur) ? ' ' : '';
             ta.value = cur + prefix + tag + ' ';
+            saveInboxDraft();
           }
           ta.focus();
         }
@@ -1949,6 +2066,7 @@
           $('inbox-text').value = log.text || '';
           setInboxSource(log.source || '手動');
           if (log.imageDataUrl) setInboxImage(log.imageDataUrl);
+          saveInboxDraft();
           skipNextAutoLog = true;
           window.scrollTo({ top: 0, behavior: 'smooth' });
           setTimeout(() => $('inbox-parse-btn').click(), 80);
@@ -2007,7 +2125,10 @@
     // Inbox controls
     $('inbox-source-pills').addEventListener('click', (e) => {
       const btn = e.target.closest('.pill');
-      if (btn) setInboxSource(btn.dataset.source);
+      if (btn) {
+        setInboxSource(btn.dataset.source);
+        if ($('inbox-text') && $('inbox-text').value.trim()) saveInboxDraft();
+      }
     });
 
     $('inbox-image-btn').addEventListener('click', () => $('inbox-file-input').click());
@@ -2085,6 +2206,7 @@
 
     const inboxTextEl = $('inbox-text');
     if (inboxTextEl) {
+      inboxTextEl.addEventListener('input', () => saveInboxDraft());
       inboxTextEl.addEventListener('keydown', (e) => {
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
           e.preventDefault();
@@ -2098,6 +2220,13 @@
         }
       });
     }
+
+    ['worklog-edit-date', 'worklog-edit-time', 'worklog-edit-project', 'worklog-edit-source', 'worklog-edit-text'].forEach((fid) => {
+      const fel = $(fid);
+      if (!fel) return;
+      fel.addEventListener('input', saveWorklogEditDraft);
+      fel.addEventListener('change', saveWorklogEditDraft);
+    });
 
     const worklogSaveBtn = $('worklog-save-btn');
     if (worklogSaveBtn) {
@@ -2120,6 +2249,7 @@
         log.project = manualProj || S.detectProjectFromText(nextText, S.getProjects(state));
         log.updatedAt = new Date().toISOString();
         persist();
+        clearWorklogEditDraft();
         closeOverlay('worklog-modal');
         renderWorkLogs();
         showToast('已更新原稿日誌', 'success');
@@ -2142,9 +2272,11 @@
         });
         persist();
         $('inbox-text').value = '';
+        clearInboxDraft();
         setInboxImage('');
         renderToday();
         showToast(FS && FS.isConnected() ? '已存入原稿日誌（同步歸檔 logs/）' : '已存入原稿日誌', 'success');
+        flushPendingSwReloadIfSafe();
       });
     }
 
@@ -2185,6 +2317,7 @@
       state.proposals.unshift(proposal);
       persist();
       $('inbox-text').value = '';
+      clearInboxDraft();
       setInboxImage('');
       btn.disabled = false;
       btn.textContent = 'AI 整理';
@@ -2195,6 +2328,7 @@
       } else {
         showToast('已產生 AI 提案卡並保留原稿日誌！', 'success');
       }
+      flushPendingSwReloadIfSafe();
     });
 
     // Board controls
@@ -2753,10 +2887,19 @@
       });
     }
 
-    // Auto-detect external folder changes when returning to tab
+    // Auto-detect external folder changes when returning to tab & persist unsent drafts when leaving
     window.addEventListener('focus', checkFolderUpdatesOnFocus);
+    window.addEventListener('pagehide', () => {
+      saveInboxDraft();
+      saveWorklogEditDraft();
+    });
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) checkFolderUpdatesOnFocus();
+      if (document.hidden) {
+        saveInboxDraft();
+        saveWorklogEditDraft();
+      } else {
+        checkFolderUpdatesOnFocus();
+      }
     });
 
     // Popstate & ESC
@@ -3397,6 +3540,13 @@
     const hadController = Boolean(navigator.serviceWorker.controller);
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (!hadController || swReloading) return;
+      saveInboxDraft();
+      saveWorklogEditDraft();
+      if (hasActiveUnsavedDraft()) {
+        swUpdatePending = true;
+        showToast('新版已就緒，等你送出目前內容後自動更新');
+        return;
+      }
       swReloading = true;
       showToast('已偵測到新版本，正在重新載入...', 'success');
       setTimeout(() => window.location.reload(), 250);
@@ -3426,6 +3576,11 @@
     }
     bindEvents();
     renderToday();
+    const restoredInbox = restoreInboxDraft();
+    const restoredEdit = restoreWorklogEditDraft();
+    if (restoredInbox || restoredEdit) {
+      showToast('已自動還原未送出的草稿', 'success');
+    }
     registerServiceWorker();
 
     if (FS) {
