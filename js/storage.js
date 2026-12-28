@@ -1221,7 +1221,7 @@
   }
 
   function parseWorkLogDocument(rawText, knownProjects) {
-    const lines = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    const lines = String(rawText || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
     const projects = Array.isArray(knownProjects) ? knownProjects : [];
     const results = [];
     const seen = new Set();

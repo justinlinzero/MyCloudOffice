@@ -308,11 +308,20 @@ function readWorkLogSnapshot(sinceIso) {
   try {
     const mime = String(file.getMimeType() || '');
     if (mime === MimeType.GOOGLE_DOCS || mime === 'application/vnd.google-apps.document') {
-      try {
-        text = file.getAs(MimeType.PLAIN_TEXT).getDataAsString('UTF-8');
-      } catch (exportErr) {
-        text = DocumentApp.openById(file.getId()).getBody().getText();
+      const exportUrl = 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(file.getId()) + '/export?mimeType=text%2Fplain';
+      const res = UrlFetchApp.fetch(exportUrl, {
+        method: 'get',
+        headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+        muteHttpExceptions: true
+      });
+      if (res.getResponseCode() !== 200) {
+        return {
+          ok: false,
+          error: 'worklog_export_failed',
+          detail: 'Google 文件匯出失敗（HTTP ' + res.getResponseCode() + '）'
+        };
       }
+      text = res.getContentText('UTF-8');
     } else {
       text = file.getBlob().getDataAsString('UTF-8');
     }
@@ -320,7 +329,7 @@ function readWorkLogSnapshot(sinceIso) {
     return { ok: false, error: 'worklog_read_failed', detail: String(err && err.message || err).slice(0, 160) };
   }
 
-  text = String(text || '');
+  text = String(text || '').replace(/^\uFEFF/, '');
   if (text.length > MAX_WORKLOG_CHARS) {
     text = text.slice(text.length - MAX_WORKLOG_CHARS);
   }
@@ -940,7 +949,7 @@ function doGet(e) {
       canWorkLogSync: true,
       cloudRev: Number(props.getProperty(CLOUD_SYNC_REV_PROP) || 0),
       cloudUpdatedAt: String(props.getProperty(CLOUD_SYNC_UPDATED_PROP) || ''),
-      version: '2.16'
+      version: '2.16.1'
     });
   }
 
