@@ -171,6 +171,8 @@
       playbookUpdatedAt: state.playbookUpdatedAt || '',
       customTags: window.MCO.Storage.getLogTags(state),
       customTagsUpdatedAt: state.customTagsUpdatedAt || '',
+      boardViews: window.MCO.Storage.getBoardViews(state),
+      boardViewsUpdatedAt: state.boardViewsUpdatedAt || '',
       deletedIds: (state.deletedIds && typeof state.deletedIds === 'object') ? state.deletedIds : {},
       reportDraft: Object.assign({
         mode: 'daily',
@@ -202,6 +204,8 @@
       playbookUpdatedAt: diskObj.playbookUpdatedAt || '',
       customTags: Array.isArray(diskObj.customTags) ? S.getLogTags(diskObj) : S.DEFAULT_LOG_TAGS.slice(),
       customTagsUpdatedAt: diskObj.customTagsUpdatedAt || '',
+      boardViews: Array.isArray(diskObj.boardViews) ? S.getBoardViews(diskObj) : S.getBoardViews(null),
+      boardViewsUpdatedAt: diskObj.boardViewsUpdatedAt || '',
       deletedIds: (diskObj.deletedIds && typeof diskObj.deletedIds === 'object') ? diskObj.deletedIds : {},
       reportDraft: Object.assign({}, seed.reportDraft, diskObj.reportDraft || {}),
       settings: Object.assign({}, seed.settings, localSettings || {})

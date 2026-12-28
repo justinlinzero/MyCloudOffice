@@ -21,6 +21,65 @@
 
   const DEFAULT_LOG_TAGS = ['異常', '決策', '成果', '待確認'];
 
+  const DEFAULT_BOARD_VIEWS = [
+    { id: 'v_status', name: '依狀態', groupBy: 'status', layout: 'card', filters: { project: 'all', priority: 'all', status: 'all' } },
+    { id: 'v_matrix', name: '輕重緩急', groupBy: 'matrix', layout: 'card', filters: { project: 'all', priority: 'all', status: 'all' } },
+    { id: 'v_time', name: '依時間', groupBy: 'time', layout: 'card', filters: { project: 'all', priority: 'all', status: 'all' } },
+    { id: 'v_project', name: '依專案', groupBy: 'project', layout: 'card', filters: { project: 'all', priority: 'all', status: 'all' } },
+    { id: 'v_closure', name: '依閉環', groupBy: 'closure', layout: 'card', filters: { project: 'all', priority: 'all', status: 'all' } },
+    { id: 'v_person', name: '依對象', groupBy: 'person', layout: 'card', filters: { project: 'all', priority: 'all', status: 'all' } }
+  ];
+
+  const VALID_VIEW_GROUPS = ['status', 'matrix', 'time', 'project', 'closure', 'person', 'none'];
+  const VALID_VIEW_PRIORITIES = ['all', 'high', 'medium_low'];
+  const VALID_VIEW_STATUSES = ['all', 'active', 'todo', 'ai_working', 'review', 'waiting', 'stale', 'incomplete', 'done'];
+
+  function cloneDefaultBoardViews() {
+    return DEFAULT_BOARD_VIEWS.map((v) => ({
+      id: v.id,
+      name: v.name,
+      groupBy: v.groupBy,
+      layout: v.layout,
+      filters: Object.assign({}, v.filters)
+    }));
+  }
+
+  function normalizeBoardViews(rawViews) {
+    if (!Array.isArray(rawViews) || rawViews.length === 0) {
+      return cloneDefaultBoardViews();
+    }
+    const seen = new Set();
+    const out = [];
+    rawViews.forEach((raw) => {
+      if (!raw || typeof raw !== 'object') return;
+      const id = String(raw.id || '').trim();
+      const name = String(raw.name || '').trim().slice(0, 12);
+      if (!id || !name || seen.has(id)) return;
+      seen.add(id);
+      const groupBy = VALID_VIEW_GROUPS.includes(raw.groupBy) ? raw.groupBy : 'status';
+      const layout = raw.layout === 'table' ? 'table' : 'card';
+      const rf = (raw.filters && typeof raw.filters === 'object') ? raw.filters : {};
+      const project = String(rf.project || 'all').trim() || 'all';
+      const priority = VALID_VIEW_PRIORITIES.includes(rf.priority) ? rf.priority : 'all';
+      const status = VALID_VIEW_STATUSES.includes(rf.status) ? rf.status : 'all';
+      out.push({
+        id,
+        name,
+        groupBy,
+        layout,
+        filters: { project, priority, status }
+      });
+    });
+    return out.length > 0 ? out : cloneDefaultBoardViews();
+  }
+
+  function getBoardViews(state) {
+    if (!state || !Array.isArray(state.boardViews) || state.boardViews.length === 0) {
+      return cloneDefaultBoardViews();
+    }
+    return normalizeBoardViews(state.boardViews);
+  }
+
   function pad2(n) {
     return String(n).padStart(2, '0');
   }
@@ -742,6 +801,8 @@
       playbookUpdatedAt: '',
       customTags: DEFAULT_LOG_TAGS.slice(),
       customTagsUpdatedAt: '',
+      boardViews: cloneDefaultBoardViews(),
+      boardViewsUpdatedAt: nowIso,
       deletedIds: {},
       workLogs: [
         {
@@ -808,6 +869,8 @@
       playbookUpdatedAt: nowIso,
       customTags: DEFAULT_LOG_TAGS.slice(),
       customTagsUpdatedAt: nowIso,
+      boardViews: cloneDefaultBoardViews(),
+      boardViewsUpdatedAt: nowIso,
       deletedIds: {},
       reportDraft: {
         mode: 'daily',
@@ -873,6 +936,8 @@
       playbookUpdatedAt: (state && state.playbookUpdatedAt) || '',
       customTags: getLogTags(state),
       customTagsUpdatedAt: (state && state.customTagsUpdatedAt) || '',
+      boardViews: getBoardViews(state),
+      boardViewsUpdatedAt: (state && state.boardViewsUpdatedAt) || '',
       reportDraft: Object.assign({}, seed.reportDraft, (state && state.reportDraft) || {}),
       deletedIds: pruneDeletedIds(state && state.deletedIds)
     };
@@ -893,6 +958,7 @@
       workLogs: sortById(st.workLogs),
       playbook: Array.isArray(st.playbook) ? st.playbook : [],
       customTags: getLogTags(st),
+      boardViews: getBoardViews(st),
       reportDraft: Object.assign({}, seed.reportDraft, st.reportDraft || {}),
       deletedIds: delSorted
     });
@@ -922,6 +988,8 @@
         playbookUpdatedAt: remoteState.playbookUpdatedAt || remoteState.updatedAt || '',
         customTags: Array.isArray(remoteState.customTags) ? getLogTags(remoteState) : DEFAULT_LOG_TAGS.slice(),
         customTagsUpdatedAt: remoteState.customTagsUpdatedAt || remoteState.updatedAt || '',
+        boardViews: Array.isArray(remoteState.boardViews) ? getBoardViews(remoteState) : cloneDefaultBoardViews(),
+        boardViewsUpdatedAt: remoteState.boardViewsUpdatedAt || remoteState.updatedAt || '',
         deletedIds: pruneDeletedIds(remoteState.deletedIds),
         reportDraft: Object.assign({}, seed.reportDraft, remoteState.reportDraft || {}),
         settings: localSettings
@@ -1016,6 +1084,14 @@
       ? (remoteState.customTagsUpdatedAt || remoteState.updatedAt || '')
       : ((localState && localState.customTagsUpdatedAt) || '');
 
+    const localViewTs = String((localState && (localState.boardViewsUpdatedAt || localState.updatedAt)) || '');
+    const remoteViewTs = String(remoteState.boardViewsUpdatedAt || remoteState.updatedAt || '');
+    const useRemoteViews = Array.isArray(remoteState.boardViews) && (!Array.isArray(localState && localState.boardViews) || remoteViewTs > localViewTs);
+    const boardViews = useRemoteViews ? getBoardViews(remoteState) : getBoardViews(localState);
+    const boardViewsUpdatedAt = useRemoteViews
+      ? (remoteState.boardViewsUpdatedAt || remoteState.updatedAt || '')
+      : ((localState && localState.boardViewsUpdatedAt) || '');
+
     const localDraft = Object.assign({}, seed.reportDraft, (localState && localState.reportDraft) || {});
     const remoteDraft = Object.assign({}, seed.reportDraft, remoteState.reportDraft || {});
     const reportDraft = String(remoteDraft.updatedAt || '') > String(localDraft.updatedAt || '') ? remoteDraft : localDraft;
@@ -1034,6 +1110,8 @@
       playbookUpdatedAt,
       customTags,
       customTagsUpdatedAt,
+      boardViews,
+      boardViewsUpdatedAt,
       deletedIds: mergedDeleted,
       reportDraft,
       settings: localSettings
@@ -1060,6 +1138,8 @@
         playbookUpdatedAt: parsed.playbookUpdatedAt || '',
         customTags: Array.isArray(parsed.customTags) ? getLogTags(parsed) : DEFAULT_LOG_TAGS.slice(),
         customTagsUpdatedAt: parsed.customTagsUpdatedAt || '',
+        boardViews: Array.isArray(parsed.boardViews) ? getBoardViews(parsed) : cloneDefaultBoardViews(),
+        boardViewsUpdatedAt: parsed.boardViewsUpdatedAt || '',
         deletedIds: (parsed.deletedIds && typeof parsed.deletedIds === 'object') ? parsed.deletedIds : {},
         reportDraft: Object.assign({}, fallback.reportDraft, parsed.reportDraft || {}),
         settings: Object.assign({}, fallback.settings, parsed.settings || {})
@@ -1209,6 +1289,8 @@
       playbookUpdatedAt: parsed.playbookUpdatedAt || '',
       customTags: Array.isArray(parsed.customTags) ? getLogTags(parsed) : DEFAULT_LOG_TAGS.slice(),
       customTagsUpdatedAt: parsed.customTagsUpdatedAt || '',
+      boardViews: Array.isArray(parsed.boardViews) ? getBoardViews(parsed) : cloneDefaultBoardViews(),
+      boardViewsUpdatedAt: parsed.boardViewsUpdatedAt || '',
       deletedIds: (parsed.deletedIds && typeof parsed.deletedIds === 'object') ? parsed.deletedIds : {},
       reportDraft: Object.assign({}, seed.reportDraft, parsed.reportDraft || {}),
       settings: Object.assign({}, seed.settings, parsed.settings || {})
@@ -1223,6 +1305,7 @@
     STATUS_ORDER,
     PRIORITY_META,
     DEFAULT_LOG_TAGS,
+    DEFAULT_BOARD_VIEWS,
     todayStr,
     nowTimeStr,
     offsetDate,
@@ -1233,6 +1316,8 @@
     extractTagsFromText,
     normalizeTagName,
     getLogTags,
+    normalizeBoardViews,
+    getBoardViews,
     getAllProjects,
     detectProjectFromText,
     formatMonthLogsMarkdown,

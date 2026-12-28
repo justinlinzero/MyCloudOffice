@@ -18,7 +18,7 @@
       }
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="./styles.css?v=2.11">
+  <link rel="stylesheet" href="./styles.css?v=2.12">
 </head>
 <body>
   <header class="app-header">
@@ -193,12 +193,9 @@
         <div class="title-group">
           <h1 class="section-title">人機看板</h1>
           <button type="button" class="help-btn" data-help="board" aria-label="人機看板說明">?</button>
-          <div class="view-dim-switch" id="board-dim-switch" role="group" aria-label="看板檢視維度">
-            <button type="button" class="pill active" data-board-dim="status">依狀態</button>
-            <button type="button" class="pill" data-board-dim="time">依時間</button>
-            <button type="button" class="pill" data-board-dim="project">依專案</button>
-            <button type="button" class="pill" data-board-dim="closure">依閉環</button>
-            <button type="button" class="pill" data-board-dim="person">依對象</button>
+          <div class="view-dim-switch layout-switch" id="board-layout-switch" role="group" aria-label="呈現方式">
+            <button type="button" class="pill active" data-board-layout="card">卡片</button>
+            <button type="button" class="pill" data-board-layout="table">表格</button>
           </div>
         </div>
 
@@ -212,6 +209,10 @@
           >
           <button type="button" class="btn btn-primary" id="add-task-btn">新增任務</button>
         </div>
+      </div>
+
+      <div class="board-views-bar" aria-label="看板視角列">
+        <div class="board-views-scroll" id="board-dim-switch" role="group" aria-label="看板檢視視角"></div>
       </div>
 
       <div class="project-filter-row" id="board-project-filters" role="group" aria-label="專案篩選"></div>
@@ -528,7 +529,7 @@
               <h2 class="section-title">資料備份</h2>
             </div>
             <div class="btn-row-compact">
-              <span class="status-tag" id="app-version-tag">V2.11</span>
+              <span class="status-tag" id="app-version-tag">V2.12</span>
               <span class="status-tag" id="storage-usage-tag">容量計算中</span>
             </div>
           </div>
@@ -807,6 +808,90 @@
     </div>
   </div>
 
+  <!-- 彈窗：新增看板視角 -->
+  <div class="modal-backdrop" id="view-modal" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="view-modal-title">
+      <div class="modal-head">
+        <h2 class="modal-title" id="view-modal-title">新增視角</h2>
+        <button type="button" class="icon-close-btn" data-close-modal="view-modal" aria-label="關閉">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="view-preset-row" role="group" aria-label="快速範本">
+          <span class="field-note">快速範本：</span>
+          <button type="button" class="chip-btn" data-view-preset="followup">催辦總表</button>
+          <button type="button" class="chip-btn" data-view-preset="high">高優清單</button>
+          <button type="button" class="chip-btn" data-view-preset="flat">專案總表</button>
+        </div>
+        <div class="form-stack">
+          <label class="field">
+            <span class="field-label">視角名稱</span>
+            <input type="text" id="view-name" class="text-input" maxlength="12" placeholder="例如：MES 總表、本週催辦">
+          </label>
+          <div class="form-grid-2">
+            <label class="field">
+              <span class="field-label">分組維度</span>
+              <select id="view-group-by" class="select-input">
+                <option value="status">依狀態</option>
+                <option value="matrix">輕重緩急 · 四象限</option>
+                <option value="time">依時間</option>
+                <option value="project">依專案</option>
+                <option value="closure">依閉環</option>
+                <option value="person">依對象</option>
+                <option value="none">不分類 · 純清單</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">呈現方式</span>
+              <select id="view-layout" class="select-input">
+                <option value="card">卡片</option>
+                <option value="table">表格</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">
+            <span class="field-label">專案篩選</span>
+            <select id="view-filter-project" class="select-input">
+              <option value="all">全部專案</option>
+            </select>
+          </label>
+          <div class="form-grid-2">
+            <label class="field">
+              <span class="field-label">狀態條件</span>
+              <select id="view-filter-status" class="select-input">
+                <option value="all">全部</option>
+                <option value="active">未完成</option>
+                <option value="todo">待處理</option>
+                <option value="ai_working">交給 AI</option>
+                <option value="review">待我拍板</option>
+                <option value="waiting">等對方回覆</option>
+                <option value="stale">久候 3 天以上</option>
+                <option value="incomplete">尚缺閉環欄位</option>
+                <option value="done">已完成</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">重要度</span>
+              <select id="view-filter-priority" class="select-input">
+                <option value="all">全部</option>
+                <option value="high">僅高優先 · 重要</option>
+                <option value="medium_low">一般 · 中低優先</option>
+              </select>
+            </label>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <div class="modal-foot-left">
+          <button type="button" class="btn btn-ghost btn-sm" id="view-reset-defaults-btn">還原預設</button>
+        </div>
+        <div class="modal-foot-right">
+          <button type="button" class="btn btn-ghost" data-close-modal="view-modal">取消</button>
+          <button type="button" class="btn btn-primary" id="view-save-btn">建立視角</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 彈窗：情境說明 / 新手 SOP -->
   <div class="modal-backdrop" id="help-modal" hidden>
     <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
@@ -881,10 +966,10 @@
   <!-- 通知吐司 -->
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
-  <script defer src="./js/storage.js?v=2.11"></script>
-  <script defer src="./js/ai.js?v=2.11"></script>
-  <script defer src="./js/folderSync.js?v=2.11"></script>
-  <script defer src="./js/lineSync.js?v=2.11"></script>
-  <script defer src="./js/app.js?v=2.11"></script>
+  <script defer src="./js/storage.js?v=2.12"></script>
+  <script defer src="./js/ai.js?v=2.12"></script>
+  <script defer src="./js/folderSync.js?v=2.12"></script>
+  <script defer src="./js/lineSync.js?v=2.12"></script>
+  <script defer src="./js/app.js?v=2.12"></script>
 </body>
 </html>

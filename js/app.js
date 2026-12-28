@@ -3,7 +3,7 @@
   const AI = window.MCO.AI;
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
-  const APP_VERSION = 'V2.11';
+  const APP_VERSION = 'V2.12';
   const INBOX_DRAFT_KEY = 'mco_inbox_draft_v1';
   const WORKLOG_EDIT_DRAFT_KEY = 'mco_worklog_edit_draft_v1';
 
@@ -47,7 +47,10 @@
   let activeInboxProject = 'auto';
   let isManagingTags = false;
   let worklogGroupBy = 'project';
-  let boardViewBy = 'status';
+  let activeBoardViewId = 'v_status';
+  let isManagingBoardViews = false;
+  let tableSortBy = 'default';
+  let tableSortDir = 'asc';
 
   const HELP_CONTENT = {
     briefing: {
@@ -85,10 +88,12 @@
     board: {
       title: '人機接力看板',
       items: [
-        '支援「依狀態 / 依時間 / 依專案 / 依閉環 / 依對象」五種觀察角度；只有「依狀態」模式下可拖曳改變狀態。',
-        '「依閉環」自動分成缺結案 / 量化、缺等待追蹤、缺目標 / 排程、閉環齊全 4 欄；點擊卡片上的缺漏膠囊可直跳該欄位補寫（選填、不阻擋存檔）。',
-        '「依對象」依等待對象分組，方便打一通電話或開一場短會一次清完同一位窗口的所有待辦。',
-        '狀態採 5 欄接力：待處理 → 交給 AI → 待我拍板 → 等對方回覆 → 已完成；在「等對方回覆」會自動計算等待天數，超過 3 天可一鍵「草擬催辦」。'
+        '內建 6 大視角：依狀態、輕重緩急（2×2 四象限）、依時間、依專案、依閉環、依對象；只有「依狀態 + 卡片」模式可拖曳改狀態。',
+        '自由新增與刪除視角：點視角列「+」可自建篩選視角（含催辦總表、高優清單、專案總表範本）；點「管理」可刪除或「還原預設」，設定會隨 OneDrive 與跨裝置同步。',
+        '右上角可切換「卡片 / 表格」：表格模式在桌機支援欄位排序與行內改狀態，在手機自動排成免橫向捲動的雙層易讀列。',
+        '「輕重緩急」視角以高優先為「重要」、3 天內到期 / 逾期 / 久候 3 天以上為「緊急」自動排入四象限；點卡片或表格的「★」即可一鍵切換重要度。',
+        '「依閉環」自動分成缺結案 / 量化、缺等待追蹤、缺目標 / 排程、閉環齊全 4 欄，點缺漏膠囊直跳該欄位補寫（選填、不阻擋存檔）。',
+        '「依對象」依等待對象分組，方便打一通電話一次清完同一位窗口的所有待辦。'
       ]
     },
     report: {
@@ -1058,9 +1063,282 @@
   }
 
   /* ==================== Render: Kanban Board ==================== */
+  function getActiveBoardView() {
+    const views = typeof S.getBoardViews === 'function' ? S.getBoardViews(state) : [];
+    const found = views.find((v) => v.id === activeBoardViewId);
+    if (found) return found;
+    if (views.length > 0) {
+      activeBoardViewId = views[0].id;
+      return views[0];
+    }
+    return {
+      id: 'v_status',
+      name: '依狀態',
+      groupBy: 'status',
+      layout: 'card',
+      filters: { project: 'all', priority: 'all', status: 'all' }
+    };
+  }
+
+  function applyViewFilters(tasks, view) {
+    const f = (view && view.filters) || {};
+    return tasks.filter((t) => {
+      if (f.project && f.project !== 'all' && t.project !== f.project) return false;
+      if (f.priority === 'high' && t.priority !== 'high') return false;
+      if (f.priority === 'medium_low' && t.priority === 'high') return false;
+      if (f.status && f.status !== 'all') {
+        if (f.status === 'active' && t.status === 'done') return false;
+        else if (f.status === 'stale' && !(t.status === 'waiting' && S.daysSince(t.waitingSince) >= 3)) return false;
+        else if (f.status === 'incomplete') {
+          const hint = typeof S.getTaskClosureHints === 'function' ? S.getTaskClosureHints(t) : { complete: true };
+          if (hint.complete) return false;
+        } else if (['todo', 'ai_working', 'review', 'waiting', 'done'].includes(f.status) && t.status !== f.status) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }
+
+  function describeViewFilters(view) {
+    const f = (view && view.filters) || {};
+    const statusMap = {
+      active: '未完成',
+      todo: '待處理',
+      ai_working: '交給 AI',
+      review: '待我拍板',
+      waiting: '等對方回覆',
+      stale: '久候 ≥3 天',
+      incomplete: '尚缺閉環',
+      done: '已完成'
+    };
+    const parts = [];
+    if (f.project && f.project !== 'all') parts.push(f.project);
+    if (f.priority === 'high') parts.push('僅高優先');
+    else if (f.priority === 'medium_low') parts.push('中低優先');
+    if (f.status && f.status !== 'all' && statusMap[f.status]) parts.push(statusMap[f.status]);
+    return parts.join(' · ');
+  }
+
+  function isTaskUrgent(t, urgentCutoff) {
+    if (t.dueDate && t.dueDate <= urgentCutoff) return true;
+    if (t.status === 'waiting' && S.daysSince(t.waitingSince) >= 3) return true;
+    return false;
+  }
+
+  function sortTasksForTable(list) {
+    if (tableSortBy === 'default') return list;
+    const prioRank = { high: 0, medium: 1, low: 2 };
+    const statusOrderMap = { todo: 0, ai_working: 1, review: 2, waiting: 3, done: 4 };
+    const mult = tableSortDir === 'desc' ? -1 : 1;
+    return list.slice().sort((a, b) => {
+      let cmp = 0;
+      if (tableSortBy === 'priority') {
+        const pa = prioRank[a.priority] != null ? prioRank[a.priority] : 1;
+        const pb = prioRank[b.priority] != null ? prioRank[b.priority] : 1;
+        cmp = pa - pb;
+      } else if (tableSortBy === 'title') {
+        cmp = String(a.title || '').localeCompare(String(b.title || ''), 'zh-Hant');
+      } else if (tableSortBy === 'project') {
+        cmp = String(a.project || '').localeCompare(String(b.project || ''), 'zh-Hant');
+      } else if (tableSortBy === 'status') {
+        const sa = statusOrderMap[a.status] != null ? statusOrderMap[a.status] : 9;
+        const sb = statusOrderMap[b.status] != null ? statusOrderMap[b.status] : 9;
+        cmp = sa - sb;
+      } else if (tableSortBy === 'dueDate') {
+        cmp = String(a.dueDate || '9999-99-99').localeCompare(String(b.dueDate || '9999-99-99'));
+      }
+      if (cmp !== 0) return cmp * mult;
+      return String(a.dueDate || '9999-99-99').localeCompare(String(b.dueDate || '9999-99-99'));
+    });
+  }
+
+  function renderBoardViewsBar(views, activeId) {
+    const wrap = $('board-dim-switch');
+    if (!wrap) return;
+    if (isManagingBoardViews) {
+      wrap.innerHTML =
+        views.map((v) =>
+          '<span class="pill view-pill-manage">' +
+            '<span>' + esc(v.name) + '</span>' +
+            '<button type="button" class="view-pill-del" data-delete-view="' + esc(v.id) + '" aria-label="刪除視角 ' + esc(v.name) + '">×</button>' +
+          '</span>'
+        ).join('') +
+        '<button type="button" class="pill view-pill-action" data-reset-views="1">還原預設</button>' +
+        '<button type="button" class="pill view-pill-action active" data-toggle-manage-views="1">完成</button>';
+    } else {
+      wrap.innerHTML =
+        views.map((v) =>
+          '<button type="button" class="pill ' + (v.id === activeId ? 'active' : '') + '" data-board-view="' + esc(v.id) + '">' + esc(v.name) + '</button>'
+        ).join('') +
+        '<button type="button" class="pill view-pill-action" data-open-add-view="1" title="新增自訂視角" aria-label="新增視角">+</button>' +
+        '<button type="button" class="pill view-pill-action" data-toggle-manage-views="1">管理</button>';
+    }
+  }
+
+  function renderBoardTable(board, buckets, today, activeView, hiddenDoneCount) {
+    const totalCount = buckets.reduce((acc, b) => acc + b.tasks.length, 0);
+    if (totalCount === 0) {
+      const doneNote = activeView.groupBy === 'matrix' && hiddenDoneCount > 0
+        ? '<div class="matrix-done-note">已完成任務 ' + hiddenDoneCount + ' 筆已自動隱藏（可切到「依狀態」檢視）</div>'
+        : '';
+      board.innerHTML = '<div class="empty-state">目前沒有符合篩選條件的任務。</div>' + doneNote;
+      return;
+    }
+
+    const mobileSortDefs = [
+      { key: 'default', label: '預設' },
+      { key: 'priority', label: '重要' },
+      { key: 'dueDate', label: '到期' },
+      { key: 'status', label: '狀態' }
+    ];
+    const mobileSortBar =
+      '<div class="table-mobile-sort-bar" role="group" aria-label="表格排序">' +
+        '<span class="field-note" style="flex-shrink:0;">排序：</span>' +
+        mobileSortDefs.map((s) => {
+          const isActive = tableSortBy === s.key;
+          const arrow = isActive && s.key !== 'default' ? (tableSortDir === 'desc' ? ' ↓' : ' ↑') : '';
+          return '<button type="button" class="pill ' + (isActive ? 'active' : '') + '" data-table-sort="' + s.key + '">' + s.label + arrow + '</button>';
+        }).join('') +
+      '</div>';
+
+    const sortHeader = (key, label) => {
+      const isActive = tableSortBy === key;
+      const arrow = isActive ? (tableSortDir === 'desc' ? ' ↓' : ' ↑') : '';
+      return '<button type="button" class="table-sort-btn ' + (isActive ? 'active' : '') + '" data-table-sort="' + key + '">' + label + arrow + '</button>';
+    };
+
+    const visibleBuckets = activeView.groupBy === 'none'
+      ? buckets
+      : buckets.filter((b) => b.tasks.length > 0);
+
+    const groupsHtml = visibleBuckets.map((b) => {
+      const rows = sortTasksForTable(b.tasks).map((t) => {
+        const isHigh = t.priority === 'high';
+        const isRunningAI = processingTaskIds.has(t.id);
+        const isQueuedClaude = t.status === 'ai_working' && !isRunningAI;
+        const agingDays = t.status === 'waiting' ? S.daysSince(t.waitingSince) : 0;
+        const agingClass = t.status === 'waiting'
+          ? (agingDays >= 7 ? 'aging-stale' : (agingDays >= 3 ? 'aging-warn' : ''))
+          : '';
+
+        let dueHtml = '<span class="task-due">' + esc(t.dueDate || '未定') + '</span>';
+        if (t.dueDate && t.dueDate < today && t.status !== 'done') {
+          dueHtml = '<span class="task-due overdue">逾期 ' + esc(t.dueDate) + '</span>';
+        } else if (t.status === 'done' && t.completedAt) {
+          dueHtml = '<span class="task-due">完成 ' + esc(t.completedAt) + '</span>';
+        }
+
+        let waitHtml = '';
+        if (t.status === 'waiting') {
+          const wCls = agingDays >= 7 ? 'tag-rose' : (agingDays >= 3 ? 'tag-amber' : 'tag-teal');
+          waitHtml = '<span class="tag ' + wCls + '">等 ' + agingDays + ' 天</span>';
+        }
+
+        const closureHint = typeof S.getTaskClosureHints === 'function'
+          ? S.getTaskClosureHints(t)
+          : { missing: [], complete: true, cardTag: '' };
+        let inlineTagsHtml = '';
+        if (b.showAllClosureChips) {
+          if (closureHint.complete) {
+            inlineTagsHtml = '<div class="table-inline-tags"><span class="tag tag-emerald">閉環齊全</span></div>';
+          } else {
+            inlineTagsHtml = '<div class="table-inline-tags">' +
+              closureHint.missing.map((m) =>
+                '<button type="button" class="closure-card-chip" data-closure-task="' + esc(t.id) + '" data-closure-field="' + esc(m.fieldId) + '">' + esc(m.label) + '</button>'
+              ).join('') +
+            '</div>';
+          }
+        } else if (closureHint.cardTag) {
+          inlineTagsHtml = '<div class="table-inline-tags"><span class="tag tag-hint">' + esc(closureHint.cardTag) + '</span></div>';
+        }
+
+        let relayBtn = '';
+        if (t.status === 'todo') {
+          relayBtn = '<button type="button" class="relay-btn ai" data-relay-ai="' + esc(t.id) + '">交給 AI</button>';
+        } else if (isQueuedClaude) {
+          relayBtn = '<button type="button" class="relay-btn ai" data-copy-claude-cmd="1">複製指令</button>';
+        } else if (t.status === 'review') {
+          relayBtn = '<button type="button" class="relay-btn review" data-open-task="' + esc(t.id) + '">檢視拍板</button>';
+        } else if (t.status === 'waiting') {
+          relayBtn = '<button type="button" class="relay-btn wait" data-relay-followup="' + esc(t.id) + '">草擬催辦</button>';
+        }
+
+        const statusOptionsHtml = S.STATUS_ORDER.map((sid) =>
+          '<option value="' + sid + '"' + (t.status === sid ? ' selected' : '') + '>' + esc(S.STATUS_META[sid].label) + '</option>'
+        ).join('');
+
+        return (
+          '<tr class="task-table-row ' + agingClass + '" data-task-id="' + esc(t.id) + '">' +
+            '<td class="tcell-star">' +
+              '<button type="button" class="prio-star-btn ' + (isHigh ? 'is-high' : '') + '" data-toggle-priority="' + esc(t.id) + '" title="' + (isHigh ? '取消高優先' : '標記高優先（重要）') + '" aria-label="切換重要度">' + (isHigh ? '★' : '☆') + '</button>' +
+            '</td>' +
+            '<td class="tcell-title">' +
+              '<div class="table-task-title">' + esc(t.title) + '</div>' +
+              (t.summary ? '<div class="table-task-sub">' + esc(t.summary) + '</div>' : '') +
+              inlineTagsHtml +
+            '</td>' +
+            '<td class="tcell-project"><span class="tag tag-blue">' + esc(t.project || '未分類') + '</span></td>' +
+            '<td class="tcell-status">' +
+              '<select class="table-status-select status-' + esc(t.status) + '" data-inline-status="' + esc(t.id) + '" aria-label="任務狀態">' +
+                statusOptionsHtml +
+              '</select>' +
+            '</td>' +
+            '<td class="tcell-due"><div class="tcell-due-wrap">' + dueHtml + waitHtml + '</div></td>' +
+            '<td class="tcell-action"><div class="tcell-action-wrap">' +
+              (t.waitingOn ? '<span class="table-waiting-on" title="' + esc(t.waitingOn) + '">' + esc(t.waitingOn) + '</span>' : '') +
+              relayBtn +
+            '</div></td>' +
+          '</tr>'
+        );
+      }).join('');
+
+      const groupHead = activeView.groupBy === 'none'
+        ? ''
+        : (
+          '<div class="task-table-group-head">' +
+            '<div class="col-title-wrap">' +
+              '<span class="col-dot ' + esc(b.dotClass) + '"></span>' +
+              '<h2 class="col-title">' + esc(b.label) + '</h2>' +
+              (b.subhint ? '<span class="col-subhint">' + esc(b.subhint) + '</span>' : '') +
+            '</div>' +
+            '<span class="col-count">' + b.tasks.length + '</span>' +
+          '</div>'
+        );
+
+      return (
+        '<section class="task-table-group">' +
+          groupHead +
+          '<table class="task-table">' +
+            '<thead><tr>' +
+              '<th class="th-star">' + sortHeader('priority', '重要') + '</th>' +
+              '<th>' + sortHeader('title', '任務') + '</th>' +
+              '<th>' + sortHeader('project', '專案') + '</th>' +
+              '<th>' + sortHeader('status', '狀態') + '</th>' +
+              '<th>' + sortHeader('dueDate', '到期 / 等待') + '</th>' +
+              '<th>對象 / 操作</th>' +
+            '</tr></thead>' +
+            '<tbody>' + rows + '</tbody>' +
+          '</table>' +
+        '</section>'
+      );
+    }).join('');
+
+    const doneNote = activeView.groupBy === 'matrix' && hiddenDoneCount > 0
+      ? '<div class="matrix-done-note">已完成任務 ' + hiddenDoneCount + ' 筆已自動隱藏（可切到「依狀態」檢視）</div>'
+      : '';
+
+    board.innerHTML = mobileSortBar + groupsHtml + doneNote;
+  }
+
   function renderBoard() {
     updateGlobalBadges();
     updateProjectDatalist();
+
+    const views = typeof S.getBoardViews === 'function' ? S.getBoardViews(state) : [];
+    const activeView = getActiveBoardView();
+    const boardViewBy = activeView.groupBy || 'status';
+    const isTable = activeView.layout === 'table';
 
     const projects = S.getProjects(state);
     if (boardProjectFilter !== 'all' && !projects.includes(boardProjectFilter)) {
@@ -1074,6 +1352,12 @@
       boardStaleOnly = false;
     }
 
+    renderBoardViewsBar(views, activeView.id);
+
+    document.querySelectorAll('#board-layout-switch .pill').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.boardLayout === activeView.layout);
+    });
+
     const filterRow = $('board-project-filters');
     if (filterRow) {
       const btns = ['<button type="button" class="pill ' + (boardProjectFilter === 'all' && !boardStaleOnly ? 'active' : '') + '" data-proj-filter="all">全部專案</button>'];
@@ -1083,18 +1367,20 @@
       projects.forEach((p) => {
         btns.push('<button type="button" class="pill ' + (!boardStaleOnly && boardProjectFilter === p ? 'active' : '') + '" data-proj-filter="' + esc(p) + '">' + esc(p) + '</button>');
       });
+      const filterDesc = describeViewFilters(activeView);
+      if (filterDesc) {
+        btns.push('<span class="view-filter-badge">視角條件：' + esc(filterDesc) + '</span>');
+      }
       filterRow.innerHTML = btns.join('');
     }
 
-    document.querySelectorAll('#board-dim-switch .pill').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.boardDim === boardViewBy);
-    });
-
-    const filtered = getFilteredTasks();
+    const filtered = applyViewFilters(getFilteredTasks(), activeView);
     const today = S.todayStr();
     const weekEnd = S.offsetDate(7);
+    const urgentCutoff = S.offsetDate(3);
     const statusRank = { review: 0, waiting: 1, ai_working: 2, todo: 3, done: 4 };
     let buckets = [];
+    let hiddenDoneCount = 0;
 
     if (boardViewBy === 'status') {
       buckets = S.STATUS_ORDER.map((statusId) => {
@@ -1108,11 +1394,87 @@
           label: meta.label,
           dotClass: meta.dot,
           tasks: colTasks,
-          droppable: true,
+          droppable: !isTable,
           showStatusBadge: false,
-          hideProjectBadge: false
+          hideProjectBadge: false,
+          showAllClosureChips: false,
+          showStarToggle: false
         };
       });
+    } else if (boardViewBy === 'matrix') {
+      const unfinished = filtered.filter((t) => t.status !== 'done');
+      hiddenDoneCount = filtered.length - unfinished.length;
+      const byUrgentSort = (a, b) => {
+        const cmpDue = String(a.dueDate || '9999-99-99').localeCompare(String(b.dueDate || '9999-99-99'));
+        if (cmpDue !== 0) return cmpDue;
+        return S.daysSince(b.waitingSince) - S.daysSince(a.waitingSince);
+      };
+      const q1 = [];
+      const q2 = [];
+      const q3 = [];
+      const q4 = [];
+      unfinished.forEach((t) => {
+        const isHigh = t.priority === 'high';
+        const isUrg = isTaskUrgent(t, urgentCutoff);
+        if (isHigh && isUrg) q1.push(t);
+        else if (isHigh) q2.push(t);
+        else if (isUrg) q3.push(t);
+        else q4.push(t);
+      });
+      q1.sort(byUrgentSort);
+      q2.sort(byUrgentSort);
+      q3.sort(byUrgentSort);
+      q4.sort(byUrgentSort);
+      buckets = [
+        {
+          id: 'matrix_q1',
+          label: '重要且緊急',
+          subhint: '立刻處理',
+          dotClass: 'overdue',
+          tasks: q1,
+          droppable: false,
+          showStatusBadge: true,
+          hideProjectBadge: false,
+          showAllClosureChips: false,
+          showStarToggle: true
+        },
+        {
+          id: 'matrix_q2',
+          label: '重要不緊急',
+          subhint: '排時間推進',
+          dotClass: 'project',
+          tasks: q2,
+          droppable: false,
+          showStatusBadge: true,
+          hideProjectBadge: false,
+          showAllClosureChips: false,
+          showStarToggle: true
+        },
+        {
+          id: 'matrix_q3',
+          label: '緊急不重要',
+          subhint: '交給 AI',
+          dotClass: 'review',
+          tasks: q3,
+          droppable: false,
+          showStatusBadge: true,
+          hideProjectBadge: false,
+          showAllClosureChips: false,
+          showStarToggle: true
+        },
+        {
+          id: 'matrix_q4',
+          label: '不急不重',
+          subhint: '先放著',
+          dotClass: 'todo',
+          tasks: q4,
+          droppable: false,
+          showStatusBadge: true,
+          hideProjectBadge: false,
+          showAllClosureChips: false,
+          showStarToggle: true
+        }
+      ];
     } else if (boardViewBy === 'time') {
       const doneTasks = filtered.filter((t) => t.status === 'done')
         .sort((a, b) => String(b.completedAt || '').localeCompare(String(a.completedAt || '')));
@@ -1305,6 +1667,25 @@
           showAllClosureChips: false
         };
       });
+    } else if (boardViewBy === 'none') {
+      buckets = [
+        {
+          id: 'all_flat',
+          label: activeView.name,
+          dotClass: 'project',
+          tasks: filtered.slice().sort((a, b) => {
+            const ra = statusRank[a.status] != null ? statusRank[a.status] : 9;
+            const rb = statusRank[b.status] != null ? statusRank[b.status] : 9;
+            if (ra !== rb) return ra - rb;
+            return String(a.dueDate || '9999-99-99').localeCompare(String(b.dueDate || '9999-99-99'));
+          }),
+          droppable: false,
+          showStatusBadge: true,
+          hideProjectBadge: false,
+          showAllClosureChips: false,
+          showStarToggle: false
+        }
+      ];
     } else {
       const pMap = new Map();
       filtered.forEach((t) => {
@@ -1333,7 +1714,8 @@
           droppable: false,
           showStatusBadge: true,
           hideProjectBadge: true,
-          showAllClosureChips: false
+          showAllClosureChips: false,
+          showStarToggle: false
         };
       });
     }
@@ -1345,22 +1727,36 @@
 
     const mobileStrip = $('mobile-status-strip');
     if (mobileStrip) {
-      mobileStrip.innerHTML = buckets.map((b) =>
-        '<button type="button" class="pill ' + (mobileStatusFilter === b.id ? 'active' : '') + '" data-mobile-status="' + esc(b.id) + '">' +
-          esc(b.label) + ' (' + b.tasks.length + ')' +
-        '</button>'
-      ).join('');
+      mobileStrip.hidden = isTable || buckets.length <= 1;
+      if (!mobileStrip.hidden) {
+        mobileStrip.innerHTML = buckets.map((b) =>
+          '<button type="button" class="pill ' + (mobileStatusFilter === b.id ? 'active' : '') + '" data-mobile-status="' + esc(b.id) + '">' +
+            esc(b.label) + ' (' + b.tasks.length + ')' +
+          '</button>'
+        ).join('');
+      }
     }
 
     const board = $('kanban-board');
     if (!board) return;
-    board.classList.toggle('board-dim-project', boardViewBy === 'project' || boardViewBy === 'person');
-    board.classList.toggle('board-dim-closure', boardViewBy === 'closure');
+    board.classList.toggle('board-layout-table', isTable);
+    board.classList.toggle('board-dim-project', !isTable && (boardViewBy === 'project' || boardViewBy === 'person' || boardViewBy === 'none'));
+    board.classList.toggle('board-dim-closure', !isTable && boardViewBy === 'closure');
+    board.classList.toggle('board-dim-matrix', !isTable && boardViewBy === 'matrix');
+
+    if (isTable) {
+      renderBoardTable(board, buckets, today, activeView, hiddenDoneCount);
+      return;
+    }
 
     if (buckets.length === 0) {
       board.innerHTML = '<div class="empty-state">目前沒有符合篩選條件的任務。</div>';
       return;
     }
+
+    const doneNote = boardViewBy === 'matrix' && hiddenDoneCount > 0
+      ? '<div class="matrix-done-note">已完成任務 ' + hiddenDoneCount + ' 筆已自動隱藏（可切到「依狀態」檢視）</div>'
+      : '';
 
     board.innerHTML = buckets.map((b) => {
       const emptyLabel = b.droppable ? '拖曳任務至此' : '目前無項目';
@@ -1370,7 +1766,8 @@
             draggable: b.droppable,
             showStatusBadge: b.showStatusBadge,
             hideProjectBadge: b.hideProjectBadge,
-            showAllClosureChips: Boolean(b.showAllClosureChips)
+            showAllClosureChips: Boolean(b.showAllClosureChips),
+            showStarToggle: Boolean(b.showStarToggle)
           })).join('');
 
       return (
@@ -1380,12 +1777,15 @@
               '<span class="col-dot ' + esc(b.dotClass) + '"></span>' +
               '<h2 class="col-title">' + esc(b.label) + '</h2>' +
             '</div>' +
-            '<span class="col-count">' + b.tasks.length + '</span>' +
+            '<div class="col-title-wrap">' +
+              (b.subhint ? '<span class="col-subhint">' + esc(b.subhint) + '</span>' : '') +
+              '<span class="col-count">' + b.tasks.length + '</span>' +
+            '</div>' +
           '</div>' +
           '<div class="col-cards">' + cardsHtml + '</div>' +
         '</div>'
       );
-    }).join('');
+    }).join('') + doneNote;
 
     if (boardViewBy === 'status') {
       bindKanbanDragDrop();
@@ -1497,6 +1897,16 @@
       hintBadge = '<span class="tag tag-hint">' + esc(closureHint.cardTag) + '</span>';
     }
 
+    const isHigh = t.priority === 'high';
+    const titleHtml = options.showStarToggle
+      ? (
+        '<div class="task-card-title-row">' +
+          '<h3 class="task-card-title">' + esc(t.title) + '</h3>' +
+          '<button type="button" class="prio-star-btn ' + (isHigh ? 'is-high' : '') + '" data-toggle-priority="' + esc(t.id) + '" title="' + (isHigh ? '取消高優先' : '標記高優先（重要）') + '" aria-label="切換重要度">' + (isHigh ? '★' : '☆') + '</button>' +
+        '</div>'
+      )
+      : '<h3 class="task-card-title">' + esc(t.title) + '</h3>';
+
     return (
       '<article class="task-card ' + (isRunningAI ? 'card-ai-loading ' : '') + agingClass + '" draggable="' + (isDraggable ? 'true' : 'false') + '" data-task-id="' + esc(t.id) + '">' +
         '<div class="task-card-tags">' +
@@ -1507,7 +1917,7 @@
           waitBadge +
           hintBadge +
         '</div>' +
-        '<h3 class="task-card-title">' + esc(t.title) + '</h3>' +
+        titleHtml +
         bodyHtml +
         closureChipsHtml +
         '<div class="task-card-foot">' +
@@ -2240,8 +2650,8 @@
           '<p>現場進度或備忘直接按「記日誌」，一字不改歸檔到原稿日誌（logs/YYYY-MM.md）；需要抽出待辦就按「AI 整理」，同時留原稿並產生提案卡。</p>' +
         '</div>' +
         '<div class="sop-step">' +
-          '<h3>步驟 2：拖拉人機看板派工</h3>' +
-          '<p>把任務移到「交給 AI」，自動備妥草稿或寫入 AI_QUEUE.md 交給公司 Claude Code。等別人回覆的項目會自動計算等待天數。</p>' +
+          '<h3>步驟 2：切換視角與人機看板</h3>' +
+          '<p>可切換「依狀態 / 輕重緩急 / 依時間 / 依專案 / 依閉環 / 依對象」與右上角「卡片 / 表格」。點「+」自由新增篩選視角、點「管理」刪除或還原預設；在四象限或表格點「★」可一鍵切換重要度。把任務移到「交給 AI」即自動備妥草稿或寫入 AI_QUEUE.md。</p>' +
         '</div>' +
         '<div class="sop-step">' +
           '<h3>步驟 3：下班一鍵出日報／週報</h3>' +
@@ -2574,6 +2984,28 @@
         return;
       }
 
+      const starBtn = e.target.closest('[data-toggle-priority]');
+      if (starBtn) {
+        e.stopPropagation();
+        const tid = starBtn.dataset.togglePriority;
+        const t = state.tasks.find((x) => x.id === tid);
+        if (t) {
+          t.priority = t.priority === 'high' ? 'medium' : 'high';
+          t.updatedAt = new Date().toISOString();
+          persist();
+          renderBoard();
+          renderToday();
+          showToast(t.priority === 'high' ? '已標記為高優先（重要）' : '已調整為中優先');
+        }
+        return;
+      }
+
+      const tableRow = e.target.closest('.task-table-row');
+      if (tableRow && !e.target.closest('button, select, input, a, option')) {
+        openTaskModal(tableRow.dataset.taskId);
+        return;
+      }
+
       const cardEl = e.target.closest('.task-card');
       if (cardEl && !e.target.closest('button')) {
         openTaskModal(cardEl.dataset.taskId);
@@ -2605,9 +3037,126 @@
         return;
       }
 
-      const boardDimBtn = e.target.closest('[data-board-dim]');
-      if (boardDimBtn) {
-        boardViewBy = boardDimBtn.dataset.boardDim || 'status';
+      const boardViewBtn = e.target.closest('[data-board-view]');
+      if (boardViewBtn) {
+        activeBoardViewId = boardViewBtn.dataset.boardView || 'v_status';
+        tableSortBy = 'default';
+        tableSortDir = 'asc';
+        renderBoard();
+        return;
+      }
+
+      const boardLayoutBtn = e.target.closest('[data-board-layout]');
+      if (boardLayoutBtn) {
+        const nextLayout = boardLayoutBtn.dataset.boardLayout === 'table' ? 'table' : 'card';
+        const views = typeof S.getBoardViews === 'function' ? S.getBoardViews(state) : [];
+        const target = views.find((v) => v.id === activeBoardViewId);
+        if (target && target.layout !== nextLayout) {
+          target.layout = nextLayout;
+          state.boardViews = views;
+          state.boardViewsUpdatedAt = new Date().toISOString();
+          persist();
+        }
+        renderBoard();
+        return;
+      }
+
+      const openAddViewBtn = e.target.closest('[data-open-add-view]');
+      if (openAddViewBtn) {
+        const projSel = $('view-filter-project');
+        if (projSel) {
+          const allProj = S.getProjects(state);
+          projSel.innerHTML = '<option value="all">全部專案</option>' +
+            allProj.map((p) => '<option value="' + esc(p) + '">' + esc(p) + '</option>').join('');
+          projSel.value = 'all';
+        }
+        if ($('view-name')) $('view-name').value = '';
+        if ($('view-group-by')) $('view-group-by').value = 'status';
+        if ($('view-layout')) $('view-layout').value = 'table';
+        if ($('view-filter-status')) $('view-filter-status').value = 'all';
+        if ($('view-filter-priority')) $('view-filter-priority').value = 'all';
+        openOverlay('view-modal');
+        setTimeout(() => {
+          if ($('view-name')) $('view-name').focus();
+        }, 60);
+        return;
+      }
+
+      const presetBtn = e.target.closest('[data-view-preset]');
+      if (presetBtn) {
+        const pKey = presetBtn.dataset.viewPreset;
+        if (pKey === 'followup') {
+          if ($('view-name')) $('view-name').value = '催辦總表';
+          if ($('view-group-by')) $('view-group-by').value = 'person';
+          if ($('view-layout')) $('view-layout').value = 'table';
+          if ($('view-filter-status')) $('view-filter-status').value = 'waiting';
+          if ($('view-filter-priority')) $('view-filter-priority').value = 'all';
+        } else if (pKey === 'high') {
+          if ($('view-name')) $('view-name').value = '高優清單';
+          if ($('view-group-by')) $('view-group-by').value = 'matrix';
+          if ($('view-layout')) $('view-layout').value = 'card';
+          if ($('view-filter-status')) $('view-filter-status').value = 'active';
+          if ($('view-filter-priority')) $('view-filter-priority').value = 'high';
+        } else if (pKey === 'flat') {
+          if ($('view-name')) $('view-name').value = '專案總表';
+          if ($('view-group-by')) $('view-group-by').value = 'none';
+          if ($('view-layout')) $('view-layout').value = 'table';
+          if ($('view-filter-status')) $('view-filter-status').value = 'active';
+          if ($('view-filter-priority')) $('view-filter-priority').value = 'all';
+        }
+        return;
+      }
+
+      const toggleManageViewsBtn = e.target.closest('[data-toggle-manage-views]');
+      if (toggleManageViewsBtn) {
+        isManagingBoardViews = !isManagingBoardViews;
+        renderBoard();
+        return;
+      }
+
+      const delViewBtn = e.target.closest('[data-delete-view]');
+      if (delViewBtn) {
+        const delId = delViewBtn.dataset.deleteView;
+        const views = typeof S.getBoardViews === 'function' ? S.getBoardViews(state) : [];
+        if (views.length <= 1) {
+          showToast('至少需保留一個視角', 'error');
+          return;
+        }
+        const removed = views.find((v) => v.id === delId);
+        const nextViews = views.filter((v) => v.id !== delId);
+        state.boardViews = nextViews;
+        state.boardViewsUpdatedAt = new Date().toISOString();
+        if (activeBoardViewId === delId) activeBoardViewId = nextViews[0].id;
+        persist();
+        renderBoard();
+        showToast('已刪除視角「' + ((removed && removed.name) || '') + '」');
+        return;
+      }
+
+      const resetViewsBtn = e.target.closest('[data-reset-views]');
+      if (resetViewsBtn) {
+        state.boardViews = S.DEFAULT_BOARD_VIEWS.map((v) => Object.assign({}, v, { filters: Object.assign({}, v.filters) }));
+        state.boardViewsUpdatedAt = new Date().toISOString();
+        activeBoardViewId = 'v_status';
+        isManagingBoardViews = false;
+        persist();
+        renderBoard();
+        showToast('已還原預設 6 個視角', 'success');
+        return;
+      }
+
+      const sortBtn = e.target.closest('[data-table-sort]');
+      if (sortBtn) {
+        const col = sortBtn.dataset.tableSort || 'default';
+        if (col === 'default') {
+          tableSortBy = 'default';
+          tableSortDir = 'asc';
+        } else if (tableSortBy === col) {
+          tableSortDir = tableSortDir === 'asc' ? 'desc' : 'asc';
+        } else {
+          tableSortBy = col;
+          tableSortDir = 'asc';
+        }
         renderBoard();
         return;
       }
@@ -3054,6 +3603,71 @@
       renderBoard();
     });
     $('add-task-btn').addEventListener('click', () => openTaskModal(''));
+
+    // Inline table status change
+    document.addEventListener('change', (e) => {
+      const sel = e.target && e.target.closest ? e.target.closest('[data-inline-status]') : null;
+      if (!sel) return;
+      moveTaskStatus(sel.dataset.inlineStatus, sel.value);
+    });
+
+    // Custom Board View modal controls
+    function saveNewBoardView() {
+      const nameInput = $('view-name');
+      const name = nameInput ? nameInput.value.trim().slice(0, 12) : '';
+      if (!name) {
+        showToast('請先輸入視角名稱', 'error');
+        if (nameInput) nameInput.focus();
+        return;
+      }
+      const views = typeof S.getBoardViews === 'function' ? S.getBoardViews(state) : [];
+      const newView = {
+        id: S.genId('v'),
+        name,
+        groupBy: ($('view-group-by') && $('view-group-by').value) || 'status',
+        layout: ($('view-layout') && $('view-layout').value) || 'table',
+        filters: {
+          project: ($('view-filter-project') && $('view-filter-project').value) || 'all',
+          status: ($('view-filter-status') && $('view-filter-status').value) || 'all',
+          priority: ($('view-filter-priority') && $('view-filter-priority').value) || 'all'
+        }
+      };
+      views.push(newView);
+      state.boardViews = views;
+      state.boardViewsUpdatedAt = new Date().toISOString();
+      activeBoardViewId = newView.id;
+      isManagingBoardViews = false;
+      tableSortBy = 'default';
+      persist();
+      closeOverlay('view-modal');
+      renderBoard();
+      showToast('已建立視角「' + name + '」', 'success');
+    }
+
+    const viewSaveBtn = $('view-save-btn');
+    if (viewSaveBtn) viewSaveBtn.addEventListener('click', saveNewBoardView);
+    const viewNameEl = $('view-name');
+    if (viewNameEl) {
+      viewNameEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          saveNewBoardView();
+        }
+      });
+    }
+    const viewResetBtn = $('view-reset-defaults-btn');
+    if (viewResetBtn) {
+      viewResetBtn.addEventListener('click', () => {
+        state.boardViews = S.DEFAULT_BOARD_VIEWS.map((v) => Object.assign({}, v, { filters: Object.assign({}, v.filters) }));
+        state.boardViewsUpdatedAt = new Date().toISOString();
+        activeBoardViewId = 'v_status';
+        isManagingBoardViews = false;
+        persist();
+        closeOverlay('view-modal');
+        renderBoard();
+        showToast('已還原預設 6 個視角', 'success');
+      });
+    }
 
     // Task modal buttons & live closure hints
     ['task-title', 'task-status', 'task-due-date', 'task-waiting-on', 'task-waiting-since', 'task-goal', 'task-summary', 'task-blocker'].forEach((fid) => {
