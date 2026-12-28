@@ -3,7 +3,7 @@
   const AI = window.MCO.AI;
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
-  const APP_VERSION = 'V2.16';
+  const APP_VERSION = 'V2.16.2';
   const INBOX_DRAFT_KEY = 'mco_inbox_draft_v1';
   const WORKLOG_EDIT_DRAFT_KEY = 'mco_worklog_edit_draft_v1';
 
@@ -3181,7 +3181,6 @@
     recognition.interimResults = true;
 
     const baseText = $('inbox-text').value;
-    let finalSegment = '';
 
     recognition.onstart = () => {
       isRecording = true;
@@ -3194,17 +3193,32 @@
     };
 
     recognition.onresult = (event) => {
+      const finalParts = [];
       let interim = '';
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const transcript = event.results[i][0].transcript;
-        if (event.results[i].isFinal) {
-          finalSegment += transcript;
+      for (let i = 0; i < event.results.length; i++) {
+        const res = event.results[i];
+        const transcript = (res && res[0] && res[0].transcript ? String(res[0].transcript) : '').trim();
+        if (!transcript) continue;
+        if (res.isFinal) {
+          const prev = finalParts.length > 0 ? finalParts[finalParts.length - 1] : '';
+          if (prev) {
+            if (transcript === prev || prev.endsWith(transcript)) {
+              continue;
+            }
+            if (transcript.startsWith(prev)) {
+              finalParts[finalParts.length - 1] = transcript;
+              continue;
+            }
+          }
+          finalParts.push(transcript);
         } else {
           interim += transcript;
         }
       }
+      const finalText = finalParts.join('');
+      const cleanInterim = interim && !finalText.endsWith(interim.trim()) ? interim : '';
       const sep = baseText && !baseText.endsWith('\n') ? '\n' : '';
-      $('inbox-text').value = baseText + sep + finalSegment + interim;
+      $('inbox-text').value = baseText + sep + finalText + cleanInterim;
       saveInboxDraft();
     };
 
