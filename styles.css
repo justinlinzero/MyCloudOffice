@@ -1086,21 +1086,16 @@ button {
 
 .mobile-status-strip {
   display: none;
-  gap: 8px;
-  overflow-x: auto;
-  padding-bottom: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 4px;
   margin-bottom: 12px;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
-}
-
-.mobile-status-strip::-webkit-scrollbar {
-  display: none;
 }
 
 .mobile-status-strip .pill {
+  padding: 5px 10px;
+  font-size: 0.84rem;
   white-space: nowrap;
-  flex-shrink: 0;
 }
 
 .kanban-board {
@@ -2569,6 +2564,11 @@ button {
     padding: 4px 9px;
     font-size: 0.8rem;
   }
+
+  .board-views-scroll .pill {
+    padding: 5px 11px;
+    font-size: 0.84rem;
+  }
 }
 
 /* ==================== V2.12 Custom Views, Matrix & Responsive Table ==================== */
@@ -2582,21 +2582,14 @@ button {
 
 .board-views-scroll {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  overflow-x: auto;
-  padding: 2px 0 4px;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
-}
-
-.board-views-scroll::-webkit-scrollbar {
-  display: none;
+  gap: 7px;
+  padding: 2px 0;
 }
 
 .board-views-scroll .pill {
   white-space: nowrap;
-  flex-shrink: 0;
 }
 
 .view-pill-action {
@@ -2764,24 +2757,17 @@ button {
 
 .table-mobile-sort-bar {
   display: none;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  overflow-x: auto;
-  padding-bottom: 8px;
+  padding-bottom: 4px;
   margin-bottom: 10px;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
-}
-
-.table-mobile-sort-bar::-webkit-scrollbar {
-  display: none;
 }
 
 .table-mobile-sort-bar .pill {
   padding: 4px 11px;
   font-size: 0.82rem;
   white-space: nowrap;
-  flex-shrink: 0;
 }
 
 .task-table-group {
