@@ -3,7 +3,7 @@
   const AI = window.MCO.AI;
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
-  const APP_VERSION = 'V2.8';
+  const APP_VERSION = 'V2.8.1';
 
   let state = S.loadState();
   let activeTab = 'today';
@@ -1091,6 +1091,7 @@
       mobileStatusFilter = 'ai_working';
       clearTimeout(folderSaveTimer);
       S.saveState(state);
+      scheduleCloudPush(500);
 
       if (FS && FS.isConnected()) {
         const res = await FS.writeStateToFolder(state);
@@ -1103,7 +1104,12 @@
           copyToClipboard(FS.getClaudePrompt(), '已寫入 AI_QUEUE.md 並複製指令，請貼給 Claude Code');
         }
       } else {
-        copyToClipboard(S.buildTaskContextPack(task, state.playbook), '已移至「交給 AI」並複製脈絡包給 Claude Code');
+        copyToClipboard(
+          S.buildTaskContextPack(task, state.playbook),
+          state.settings && state.settings.cloudSyncEnabled
+            ? '已移至「交給 AI」、複製脈絡包並自動同步至雲端'
+            : '已移至「交給 AI」並複製脈絡包給 Claude Code'
+        );
       }
 
       renderBoard();
@@ -2983,6 +2989,9 @@
         }
       } else if (newProposals.length > 0 && savedLocal) {
         showToast('已收進 ' + newProposals.length + ' 則 LINE 訊息', 'success');
+      }
+      if (savedLocal) {
+        scheduleCloudPush(500);
       }
     } finally {
       if (inboxBtn) inboxBtn.disabled = false;
