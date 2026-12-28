@@ -3,7 +3,7 @@
   const AI = window.MCO.AI;
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
-  const APP_VERSION = 'V2.7.1';
+  const APP_VERSION = 'V2.8';
 
   let state = S.loadState();
   let activeTab = 'today';
@@ -33,6 +33,9 @@
   let swRegistration = null;
   let swReloading = false;
   let lastSwCheckAt = 0;
+  let isSyncingCloud = false;
+  let cloudSaveTimer = null;
+  let cloudSyncUiState = 'idle';
   let worklogFilter = 'today';
   let worklogSearch = '';
   let worklogShowAll = false;
@@ -118,6 +121,14 @@
         '手機 → 電腦：私人 LINE 長按轉傳公事或截圖給機器人（支援 #緊急 標記），回到網頁按「收 LINE」寫入公司資料夾後立即清空雲端暫存（取後即焚）。',
         '電腦 → 手機：在萬用投遞箱、任務詳情、例會報告或設定按「傳到 LINE」，即可輸入文字或直接 Ctrl+V 貼上電腦截圖傳回手機 LINE（文字不寫入試算表；截圖暫存雲端 30 分鐘後自動刪除；免費方案每月 200 則主動推播）。',
         'GAS 網址與專屬暗號只存在這個瀏覽器本機，絕對不會寫進公司 OneDrive 資料夾。'
+      ]
+    },
+    cloudSync: {
+      title: '跨裝置雙向同步',
+      items: [
+        '共用上方工作專用 Google Apps Script 與專屬暗號，將進度存為你工作 Google Drive 裡的私密檔（MCO_Cloud_Sync/state_sync.json，預設完全不公開，且不含任何 API Key 或暗號）。',
+        '手機改完會自動推送到雲端；公司筆電收到後會自動寫進 OneDrive 的 22_MyCloudOffice/，讓 Claude Code 同步讀到最新進度；Claude Code 改完也會反向推回手機。',
+        '採用項目級智慧合併（含 90 天刪除紀錄保護與假資料防護），兩邊同時編輯也不會互相蓋掉。'
       ]
     },
     sop: {
@@ -227,12 +238,13 @@
     });
   }
 
-  function persist() {
+  function persist(opts) {
+    const options = opts || {};
     const ok = S.saveState(state);
     if (!ok) {
       showToast('本機空間已滿，建議先匯出備份或減少截圖附件', 'error');
     }
-    if (FS && FS.isConnected()) {
+    if (FS && FS.isConnected() && !options.skipFolder) {
       clearTimeout(folderSaveTimer);
       folderSaveTimer = setTimeout(async () => {
         const res = await FS.writeStateToFolder(state);
@@ -244,6 +256,9 @@
           updateFolderSyncUI();
         }
       }, 250);
+    }
+    if (!options.skipCloud) {
+      scheduleCloudPush(1200);
     }
   }
 
@@ -507,6 +522,7 @@
     }
     updateFolderSyncUI();
     updateLineSyncUI();
+    updateCloudSyncUI();
     updateStorageMeter();
   }
 
@@ -570,6 +586,15 @@
         updateGlobalBadges();
         if (options.notifyOnIncrease && linePendingCount > prev) {
           showToast('📩 LINE 有 ' + linePendingCount + ' 則新訊息，點「收 LINE」即可匯入');
+        }
+        if (
+          state.settings &&
+          state.settings.cloudSyncEnabled &&
+          res.canCloudSync &&
+          Number(res.cloudRev || 0) > Number(state.settings.cloudSyncRev || 0) &&
+          !isSyncingCloud
+        ) {
+          syncWithCloud({ mode: 'auto', silent: true });
         }
       }
     } finally {
@@ -1347,6 +1372,7 @@
     if (verTag) verTag.textContent = APP_VERSION;
     updateFolderSyncUI();
     updateLineSyncUI();
+    updateCloudSyncUI();
     updateStorageMeter();
   }
 
@@ -1554,6 +1580,7 @@
           target.imageDataUrl = p.imageDataUrl;
         }
         target.updatedAt = new Date().toISOString();
+        if (typeof S.recordDeletion === 'function') S.recordDeletion(state, p.id);
         state.proposals.splice(idx, 1);
         persist();
         renderToday();
@@ -1585,6 +1612,7 @@
       completedAt: ''
     };
     state.tasks.unshift(newTask);
+    if (typeof S.recordDeletion === 'function') S.recordDeletion(state, p.id);
     state.proposals.splice(idx, 1);
     persist();
     renderToday();
@@ -1779,6 +1807,7 @@
       const skipPropBtn = e.target.closest('[data-proposal-skip]');
       if (skipPropBtn) {
         const id = skipPropBtn.dataset.proposalSkip;
+        if (typeof S.recordDeletion === 'function') S.recordDeletion(state, id);
         state.proposals = state.proposals.filter((p) => p.id !== id);
         persist();
         renderToday();
@@ -1849,6 +1878,7 @@
       if (delRuleBtn) {
         const idx = Number(delRuleBtn.dataset.deleteRule);
         state.playbook.splice(idx, 1);
+        state.playbookUpdatedAt = new Date().toISOString();
         persist();
         renderSettings();
         showToast('已刪除規則');
@@ -1923,6 +1953,7 @@
       const logDelBtn = e.target.closest('[data-log-delete]');
       if (logDelBtn) {
         const id = logDelBtn.dataset.logDelete;
+        if (typeof S.recordDeletion === 'function') S.recordDeletion(state, id);
         state.workLogs = (state.workLogs || []).filter((x) => x.id !== id);
         persist();
         renderWorkLogs();
@@ -2081,6 +2112,7 @@
         log.tags = S.extractTagsFromText(nextText);
         const manualProj = $('worklog-edit-project').value.trim();
         log.project = manualProj || S.detectProjectFromText(nextText, S.getProjects(state));
+        log.updatedAt = new Date().toISOString();
         persist();
         closeOverlay('worklog-modal');
         renderWorkLogs();
@@ -2171,6 +2203,7 @@
     $('task-delete-btn').addEventListener('click', () => {
       const id = $('task-id').value;
       if (!id) return;
+      if (typeof S.recordDeletion === 'function') S.recordDeletion(state, id);
       state.tasks = state.tasks.filter((t) => t.id !== id);
       persist();
       closeOverlay('task-modal');
@@ -2222,6 +2255,7 @@
       const lesson = $('settle-lesson-input').value.trim();
       if (lesson) {
         state.playbook.push(lesson);
+        state.playbookUpdatedAt = new Date().toISOString();
         persist();
         showToast('已存進你的 AI 職場手冊', 'success');
       }
@@ -2509,7 +2543,7 @@
       const token = ($('line-gas-token').value || '').trim();
       state.settings.lineGasUrl = url;
       state.settings.lineGasToken = token;
-      persist();
+      persist({ skipCloud: true });
       if (LS && LS.isConfigured(state.settings)) {
         updateGlobalBadges();
         refreshLinePending({ force: true, notifyOnIncrease: false });
@@ -2519,16 +2553,21 @@
         updateGlobalBadges();
         showToast('已儲存 LINE 設定（目前未啟用）', 'success');
       }
+      updateCloudSyncUI();
     });
     $('clear-line-settings-btn').addEventListener('click', () => {
       state.settings.lineGasUrl = '';
       state.settings.lineGasToken = '';
+      state.settings.cloudSyncEnabled = false;
+      clearTimeout(cloudSaveTimer);
+      cloudSyncUiState = 'idle';
       linePendingCount = 0;
       $('line-gas-url').value = '';
       $('line-gas-token').value = '';
       $('line-test-result').hidden = true;
-      persist();
+      persist({ skipCloud: true });
       updateGlobalBadges();
+      updateCloudSyncUI();
       showToast('已清除 LINE 收件橋接設定');
     });
     $('test-line-btn').addEventListener('click', async () => {
@@ -2655,6 +2694,59 @@
       showToast('已重置為示範資料', 'success');
     });
 
+    const clearDataBtn = $('clear-data-btn');
+    if (clearDataBtn) {
+      clearDataBtn.addEventListener('click', () => {
+        if (!window.confirm('確定要清空本機所有任務、提案與原稿日誌嗎？（GAS 設定、暗號與深淺色偏好會保留）')) {
+          return;
+        }
+        state = S.createEmptyState(state.settings);
+        S.saveState(state);
+        boardProjectFilter = 'all';
+        boardStaleOnly = false;
+        boardSearch = '';
+        if ($('board-search')) $('board-search').value = '';
+        renderToday();
+        renderBoard();
+        renderReport();
+        renderSettings();
+        updateGlobalBadges();
+        showToast('已清空本機資料（設定已保留）', 'success');
+      });
+    }
+
+    const cloudPill = $('cloud-sync-pill');
+    if (cloudPill) {
+      cloudPill.addEventListener('click', () => syncWithCloud({ mode: 'manual', silent: false }));
+    }
+    const cloudNowBtn = $('cloud-sync-now-btn');
+    if (cloudNowBtn) {
+      cloudNowBtn.addEventListener('click', () => syncWithCloud({ mode: 'manual', silent: false }));
+    }
+    const cloudToggleBtn = $('cloud-sync-toggle-btn');
+    if (cloudToggleBtn) {
+      cloudToggleBtn.addEventListener('click', () => {
+        const nextEnabled = !(state.settings && state.settings.cloudSyncEnabled);
+        if (nextEnabled) {
+          if (!LS || !LS.isConfigured(state.settings)) {
+            showToast('請先在上方填妥 GAS 網址與專屬暗號', 'error');
+            return;
+          }
+          state.settings.cloudSyncEnabled = true;
+          S.saveState(state);
+          updateCloudSyncUI();
+          syncWithCloud({ mode: 'manual', silent: false, force: true });
+        } else {
+          state.settings.cloudSyncEnabled = false;
+          clearTimeout(cloudSaveTimer);
+          cloudSyncUiState = 'idle';
+          S.saveState(state);
+          updateCloudSyncUI();
+          showToast('已關閉此裝置的跨裝置同步');
+        }
+      });
+    }
+
     // Auto-detect external folder changes when returning to tab
     window.addEventListener('focus', checkFolderUpdatesOnFocus);
     document.addEventListener('visibilitychange', () => {
@@ -2675,6 +2767,7 @@
     const text = input.value.trim();
     if (!text) return;
     state.playbook.push(text);
+    state.playbookUpdatedAt = new Date().toISOString();
     input.value = '';
     persist();
     renderSettings();
@@ -2930,7 +3023,8 @@
     });
   }
 
-  function applySyncedState(nextState) {
+  function applySyncedState(nextState, opts) {
+    const options = opts || {};
     state = nextState;
     S.saveState(state);
     renderToday();
@@ -2938,6 +3032,225 @@
     renderReport();
     renderSettings();
     updateGlobalBadges();
+    if (!options.fromCloud) {
+      scheduleCloudPush(800);
+    }
+  }
+
+  function updateCloudSyncUI() {
+    const enabled = Boolean(state.settings && state.settings.cloudSyncEnabled);
+    const configured = Boolean(LS && LS.isConfigured(state.settings));
+    const pill = $('cloud-sync-pill');
+    const tag = $('cloud-sync-tag');
+    const meta = $('cloud-sync-meta');
+    const toggleBtn = $('cloud-sync-toggle-btn');
+    const nowBtn = $('cloud-sync-now-btn');
+
+    if (pill) {
+      pill.hidden = !enabled;
+      pill.classList.remove('connected', 'syncing', 'error');
+      if (cloudSyncUiState === 'syncing') {
+        pill.classList.add('syncing');
+        pill.textContent = '同步中';
+      } else if (cloudSyncUiState === 'error') {
+        pill.classList.add('error');
+        pill.textContent = '同步異常';
+      } else if (enabled && configured) {
+        pill.classList.add('connected');
+        pill.textContent = '雲端同步';
+      } else {
+        pill.textContent = '雲端同步';
+      }
+      pill.title = enabled ? '點擊立即執行跨裝置雙向同步' : '';
+    }
+
+    if (tag) {
+      tag.classList.remove('live', 'warn');
+      if (!enabled) {
+        tag.textContent = '未開啟';
+      } else if (cloudSyncUiState === 'syncing') {
+        tag.textContent = '同步中';
+        tag.classList.add('warn');
+      } else if (cloudSyncUiState === 'error') {
+        tag.textContent = '異常';
+        tag.classList.add('warn');
+      } else {
+        tag.textContent = '已開啟';
+        tag.classList.add('live');
+      }
+    }
+
+    if (meta) {
+      if (!configured) {
+        meta.textContent = '請先完成上方「LINE 收件橋接」設定，即可啟用手機 ↔ 公司電腦雙向同步（私密檔、不含金鑰）。';
+      } else if (!enabled) {
+        meta.textContent = '共用上方工作專用 GAS 暗號，在手機與公司電腦間自動雙向同步（私密檔、不含金鑰）。';
+      } else {
+        const rev = Number(state.settings.cloudSyncRev || 0);
+        const ts = state.settings.cloudSyncAt ? formatSyncTime(state.settings.cloudSyncAt) : '';
+        meta.textContent = '已啟用雙向自動同步' + (rev > 0 ? '｜版本 #' + rev : '') + (ts ? '｜上次同步 ' + ts : '') + (FS && FS.isConnected() ? '（與 OneDrive / Claude Code 連動中）' : '（手機端雲端模式）');
+      }
+    }
+
+    if (toggleBtn) {
+      toggleBtn.textContent = enabled ? '關閉同步' : '開啟同步';
+      toggleBtn.className = enabled ? 'btn btn-ghost' : 'btn btn-primary';
+    }
+    if (nowBtn) {
+      nowBtn.hidden = !enabled;
+    }
+  }
+
+  function scheduleCloudPush(delayMs) {
+    if (!LS || !LS.isConfigured(state.settings)) return;
+    if (!state.settings || !state.settings.cloudSyncEnabled) return;
+    clearTimeout(cloudSaveTimer);
+    cloudSaveTimer = setTimeout(() => {
+      syncWithCloud({ mode: 'push', silent: true });
+    }, typeof delayMs === 'number' ? delayMs : 1200);
+  }
+
+  async function writeMergedToOneDriveIfConnected() {
+    if (FS && FS.isConnected()) {
+      await FS.writeStateToFolder(state, { force: true });
+      updateFolderSyncUI();
+    }
+  }
+
+  async function syncWithCloud(opts) {
+    const options = opts || {};
+    const mode = options.mode || 'auto';
+    const silent = Boolean(options.silent);
+    const force = Boolean(options.force);
+
+    if (!LS || !LS.isConfigured(state.settings)) {
+      if (!silent) showToast('請先完成上方「LINE 收件橋接」設定', 'error');
+      return;
+    }
+    if (!state.settings.cloudSyncEnabled && !force) return;
+    if (isSyncingCloud) return;
+
+    isSyncingCloud = true;
+    cloudSyncUiState = 'syncing';
+    updateCloudSyncUI();
+    try {
+      // On PC with OneDrive connected, pull any fresh Claude Code changes before syncing with cloud
+      if (FS && FS.isConnected() && !isSyncingFolder) {
+        try {
+          const diff = await FS.checkExternalChanges();
+          if (diff && diff.stateChanged) {
+            const diskRes = await FS.syncFromFolder(state, buildInboxProposalFromFile);
+            if (diskRes && diskRes.ok && diskRes.state) {
+              state = S.mergeStates(state, diskRes.state);
+              S.saveState(state);
+            }
+          }
+        } catch (diskErr) {
+          // Proceed with cloud sync even if OneDrive check fails
+        }
+      }
+
+      if (mode === 'push') {
+        let res = await LS.pushCloudState(state.settings, state, state.settings.cloudSyncRev || 0);
+        if (!res.ok) {
+          cloudSyncUiState = 'error';
+          if (!silent) showToast(res.message || '雲端同步失敗', 'error');
+          return;
+        }
+        if (res.conflict) {
+          const merged = S.mergeStates(state, res.state);
+          state = merged;
+          S.saveState(state);
+          renderToday();
+          renderBoard();
+          renderReport();
+          renderSettings();
+          updateGlobalBadges();
+          await writeMergedToOneDriveIfConnected();
+          res = await LS.pushCloudState(state.settings, state, res.rev);
+          if (!res.ok || res.conflict) {
+            cloudSyncUiState = 'error';
+            if (!silent) showToast((res && res.message) || '雲端同步衝突，請稍後再試', 'error');
+            return;
+          }
+        }
+        state.settings.cloudSyncRev = Number(res.rev || state.settings.cloudSyncRev || 0);
+        state.settings.cloudSyncAt = res.updatedAt || new Date().toISOString();
+        S.saveState(state);
+        cloudSyncUiState = 'synced';
+        return;
+      }
+
+      // mode: 'auto' | 'manual'
+      const pullRes = await LS.pullCloudState(state.settings);
+      if (!pullRes.ok) {
+        cloudSyncUiState = 'error';
+        if (!silent) showToast(pullRes.message || '讀取雲端進度失敗', 'error');
+        return;
+      }
+
+      if (!pullRes.exists || !pullRes.state) {
+        if (!S.isPureDemoState(state) || mode === 'manual') {
+          const initPush = await LS.pushCloudState(state.settings, state, 0);
+          if (!initPush.ok) {
+            cloudSyncUiState = 'error';
+            if (!silent) showToast(initPush.message || '初始化雲端失敗', 'error');
+            return;
+          }
+          state.settings.cloudSyncRev = Number(initPush.rev || 1);
+          state.settings.cloudSyncAt = initPush.updatedAt || new Date().toISOString();
+          S.saveState(state);
+          cloudSyncUiState = 'synced';
+          if (!silent) showToast('已將本機進度初始化至雲端！', 'success');
+        } else {
+          cloudSyncUiState = 'synced';
+          if (!silent) showToast('雲端尚無資料，開始新增工作後會自動同步', 'success');
+        }
+        return;
+      }
+
+      const merged = S.mergeStates(state, pullRes.state);
+      const localChanged = !S.statesContentEqual(state, merged);
+      const remoteNeedsUpdate = !S.statesContentEqual(pullRes.state, merged);
+      let finalRev = Number(pullRes.rev || 0);
+      let finalAt = pullRes.updatedAt || new Date().toISOString();
+
+      if (localChanged) {
+        state = merged;
+        S.saveState(state);
+        renderToday();
+        renderBoard();
+        renderReport();
+        renderSettings();
+        updateGlobalBadges();
+        await writeMergedToOneDriveIfConnected();
+      }
+
+      if (remoteNeedsUpdate) {
+        const pushRes = await LS.pushCloudState(state.settings, state, pullRes.rev);
+        if (pushRes.ok && !pushRes.conflict) {
+          finalRev = Number(pushRes.rev || finalRev);
+          finalAt = pushRes.updatedAt || finalAt;
+        }
+      }
+
+      state.settings.cloudSyncRev = finalRev;
+      state.settings.cloudSyncAt = finalAt;
+      S.saveState(state);
+      cloudSyncUiState = 'synced';
+
+      if (!silent) {
+        showToast(
+          localChanged ? '已完成跨裝置雙向同步（已更新最新進度）' : '跨裝置同步完成，目前已是最新',
+          'success'
+        );
+      } else if (localChanged) {
+        showToast('☁️ 已自動同步其他裝置的最新進度', 'success');
+      }
+    } finally {
+      isSyncingCloud = false;
+      updateCloudSyncUI();
+    }
   }
 
   async function handleConnectFolder() {
@@ -3115,6 +3428,9 @@
     }
 
     if (LS) {
+      if (LS.isConfigured(state.settings) && state.settings.cloudSyncEnabled) {
+        syncWithCloud({ mode: 'auto', silent: true });
+      }
       refreshLinePending({ force: true, notifyOnIncrease: false });
       if (linePollTimer) clearInterval(linePollTimer);
       linePollTimer = setInterval(() => {

@@ -52,13 +52,16 @@
       }
       const lockMsg = data.locked ? '已鎖定本人 LINE' : '尚未在 LINE 傳送 /綁定';
       const hasV25 = Boolean(data.canPushImage) || (data.version && Number(data.version) >= 2.5);
+      const canCloudSync = Boolean(data.canCloudSync) || (data.version && Number(data.version) >= 2.8);
       let pushMsg = '';
       if (!data.version) {
         pushMsg = '｜更新 Code.gs 可啟用雙向圖文傳送';
       } else if (!data.canPush) {
         pushMsg = '｜請確認 Token 與 /綁定';
+      } else if (hasV25 && canCloudSync) {
+        pushMsg = '｜雙向圖文與跨裝置同步已就緒';
       } else if (hasV25) {
-        pushMsg = '｜雙向圖文已就緒';
+        pushMsg = '｜雙向圖文已就緒（更新 Code.gs 可開啟跨裝置同步）';
       } else {
         pushMsg = '｜已支援傳文字（更新 Code.gs 可傳截圖）';
       }
@@ -68,6 +71,9 @@
         locked: Boolean(data.locked),
         canPush: Boolean(data.canPush),
         canPushImage: Boolean(data.canPushImage),
+        canCloudSync,
+        cloudRev: Number(data.cloudRev || 0),
+        cloudUpdatedAt: String(data.cloudUpdatedAt || ''),
         version: data.version || '',
         message: '連線成功！（待收 ' + Number(data.pendingCount || 0) + ' 則｜' + lockMsg + pushMsg + '）'
       };
@@ -203,7 +209,10 @@
       }
       return {
         ok: true,
-        pendingCount: Number(data.pendingCount || 0)
+        pendingCount: Number(data.pendingCount || 0),
+        canCloudSync: Boolean(data.canCloudSync) || (data.version && Number(data.version) >= 2.8),
+        cloudRev: Number(data.cloudRev || 0),
+        cloudUpdatedAt: String(data.cloudUpdatedAt || '')
       };
     } catch (err) {
       return { ok: false, pendingCount: 0 };
@@ -289,6 +298,101 @@
     }
   }
 
+  async function pullCloudState(settings) {
+    if (!isConfigured(settings)) {
+      return { ok: false, message: '請先完成上方「LINE 收件橋接」設定' };
+    }
+    try {
+      const data = await fetchGasJson(buildUrl(settings.lineGasUrl, {
+        action: 'sync_pull',
+        token: String(settings.lineGasToken || '').trim()
+      }));
+      if (!data || !data.ok) {
+        const err = data && data.error;
+        if (err === 'unauthorized') {
+          return { ok: false, message: '專屬暗號不正確，請確認與 Code.gs 的 SECRET_TOKEN 一致' };
+        }
+        if (err === 'unknown_action') {
+          return { ok: false, message: 'GAS 尚未升級 V2.8，請更新 Code.gs 並部署「新版本」' };
+        }
+        return { ok: false, message: (data && data.detail) || err || '讀取雲端進度失敗' };
+      }
+      return {
+        ok: true,
+        exists: Boolean(data.exists),
+        rev: Number(data.rev || 0),
+        updatedAt: String(data.updatedAt || ''),
+        state: data.state || null
+      };
+    } catch (err) {
+      return { ok: false, message: '讀取雲端進度失敗：' + ((err && err.message) || '請確認網路連線') };
+    }
+  }
+
+  async function pushCloudState(settings, state, baseRev) {
+    if (!isConfigured(settings)) {
+      return { ok: false, message: '請先完成上方「LINE 收件橋接」設定' };
+    }
+    const S = window.MCO.Storage;
+    const cleanState = S && typeof S.sanitizeStateForCloud === 'function'
+      ? S.sanitizeStateForCloud(state)
+      : state;
+    try {
+      const res = await fetch(normalizeUrl(settings.lineGasUrl), {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({
+          action: 'sync_push',
+          token: String(settings.lineGasToken || '').trim(),
+          baseRev: Number(baseRev || 0),
+          state: cleanState
+        }),
+        redirect: 'follow',
+        cache: 'no-store'
+      });
+      if (!res.ok) {
+        return { ok: false, message: '雲端寫入失敗（HTTP ' + res.status + '）' };
+      }
+      const raw = await res.text();
+      let data = null;
+      try {
+        data = JSON.parse(raw);
+      } catch (err) {
+        return { ok: false, message: '回傳格式不是 JSON，請確認 GAS 部署網址與「所有人」權限' };
+      }
+      if (data && data.ok && typeof data.rev === 'undefined') {
+        return { ok: false, message: 'GAS 尚未升級 V2.8，請更新 Code.gs 並部署「新版本」' };
+      }
+      if (!data || !data.ok) {
+        const err = data && data.error;
+        if (err === 'unauthorized') {
+          return { ok: false, message: '專屬暗號不正確，請確認與 Code.gs 的 SECRET_TOKEN 一致' };
+        }
+        if (err === 'payload_too_large') {
+          return { ok: false, message: '資料太大無法上傳雲端，建議先清理舊截圖附件' };
+        }
+        return { ok: false, message: '雲端寫入失敗：' + ((data && (data.detail || err)) || '未知錯誤') };
+      }
+      if (data.conflict) {
+        return {
+          ok: true,
+          conflict: true,
+          rev: Number(data.rev || 0),
+          updatedAt: String(data.updatedAt || ''),
+          state: data.state || null
+        };
+      }
+      return {
+        ok: true,
+        conflict: false,
+        rev: Number(data.rev || 0),
+        updatedAt: String(data.updatedAt || '')
+      };
+    } catch (err) {
+      return { ok: false, message: '雲端寫入失敗：' + ((err && err.message) || '請確認網路連線') };
+    }
+  }
+
   window.MCO.LineSync = {
     isConfigured,
     normalizeUrl,
@@ -297,6 +401,8 @@
     pullMessages,
     ackMessages,
     pushMessage,
+    pullCloudState,
+    pushCloudState,
     compressDataUrl,
     compressForLinePush
   };

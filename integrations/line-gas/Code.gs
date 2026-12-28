@@ -22,6 +22,12 @@ const LOCKED_USER_PROP_KEY = 'LOCKED_LINE_USER_ID';
 const TEMP_PUSH_FILES_PROP_KEY = 'TEMP_PUSH_FILES';
 const PUSH_IMAGE_TTL_MS = 30 * 60 * 1000; // 30 分鐘後自動刪除雲端暫存推播圖
 const PUSH_IMAGE_PREFIX = 'mco_push_';
+const CLOUD_SYNC_FOLDER_NAME = 'MCO_Cloud_Sync';
+const CLOUD_SYNC_FILE_NAME = 'state_sync.json';
+const CLOUD_SYNC_FILE_ID_PROP = 'CLOUD_SYNC_FILE_ID';
+const CLOUD_SYNC_REV_PROP = 'CLOUD_SYNC_REV';
+const CLOUD_SYNC_UPDATED_PROP = 'CLOUD_SYNC_UPDATED_AT';
+const MAX_CLOUD_STATE_CHARS = 10000000;
 const HEADERS = ['id', 'receivedAt', 'type', 'priority', 'text', 'imageDataUrl', 'driveFileId'];
 const MAX_CELL_DATAURL_LEN = 44000; // Google Sheets 單格上限 50,000 字元，留安全緩衝
 const MAX_IMAGE_BYTES = 1500000;    // 單張暫存圖片上限約 1.5 MB
@@ -51,6 +57,154 @@ function getOrCreateTempFolder() {
   const folders = DriveApp.getFoldersByName(TEMP_IMAGE_FOLDER_NAME);
   if (folders.hasNext()) return folders.next();
   return DriveApp.createFolder(TEMP_IMAGE_FOLDER_NAME);
+}
+
+/* ==================== V2.8 Private Cloud Sync Snapshot ==================== */
+function getOrCreateCloudSyncFolder() {
+  const folders = DriveApp.getFoldersByName(CLOUD_SYNC_FOLDER_NAME);
+  if (folders.hasNext()) return folders.next();
+  return DriveApp.createFolder(CLOUD_SYNC_FOLDER_NAME);
+}
+
+function findCloudSyncFile() {
+  const props = PropertiesService.getScriptProperties();
+  const savedId = props.getProperty(CLOUD_SYNC_FILE_ID_PROP);
+  if (savedId) {
+    try {
+      const f = DriveApp.getFileById(String(savedId));
+      if (f && !f.isTrashed()) return f;
+    } catch (err) {
+      // Fall through to folder lookup
+    }
+  }
+  try {
+    const folders = DriveApp.getFoldersByName(CLOUD_SYNC_FOLDER_NAME);
+    if (folders.hasNext()) {
+      const files = folders.next().getFilesByName(CLOUD_SYNC_FILE_NAME);
+      if (files.hasNext()) {
+        const f = files.next();
+        if (f && !f.isTrashed()) {
+          props.setProperty(CLOUD_SYNC_FILE_ID_PROP, f.getId());
+          return f;
+        }
+      }
+    }
+  } catch (err) {
+    // Ignore lookup failure
+  }
+  return null;
+}
+
+function readCloudSyncSnapshot() {
+  const props = PropertiesService.getScriptProperties();
+  const file = findCloudSyncFile();
+  if (!file) {
+    return { exists: false, rev: 0, updatedAt: '', state: null };
+  }
+  try {
+    const raw = file.getBlob().getDataAsString('UTF-8');
+    if (!raw || !raw.trim()) {
+      return { exists: false, rev: 0, updatedAt: '', state: null };
+    }
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && parsed.state && typeof parsed.state === 'object') {
+      const rev = Number(parsed.rev || props.getProperty(CLOUD_SYNC_REV_PROP) || 1);
+      const updatedAt = String(parsed.updatedAt || props.getProperty(CLOUD_SYNC_UPDATED_PROP) || '');
+      const cleanState = JSON.parse(JSON.stringify(parsed.state));
+      delete cleanState.settings;
+      return { exists: true, rev: rev, updatedAt: updatedAt, state: cleanState };
+    }
+    if (parsed && typeof parsed === 'object' && Array.isArray(parsed.tasks)) {
+      const revFallback = Number(props.getProperty(CLOUD_SYNC_REV_PROP) || 1);
+      const cleanRaw = JSON.parse(JSON.stringify(parsed));
+      delete cleanRaw.settings;
+      return {
+        exists: true,
+        rev: revFallback,
+        updatedAt: String(cleanRaw.updatedAt || ''),
+        state: cleanRaw
+      };
+    }
+    return { exists: false, rev: 0, updatedAt: '', state: null };
+  } catch (err) {
+    return { exists: false, rev: 0, updatedAt: '', state: null, parseError: String(err && err.message || err) };
+  }
+}
+
+function writeCloudSyncSnapshot(rawState, baseRev) {
+  if (!rawState || typeof rawState !== 'object' || !Array.isArray(rawState.tasks)) {
+    return { ok: false, error: 'invalid_state' };
+  }
+  let safeState;
+  try {
+    safeState = JSON.parse(JSON.stringify(rawState));
+  } catch (err) {
+    return { ok: false, error: 'invalid_state' };
+  }
+  // Server-side safeguard: never persist device settings/secrets in cloud snapshot
+  delete safeState.settings;
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const current = readCloudSyncSnapshot();
+    const currentRev = current.exists ? Number(current.rev || 0) : 0;
+    const expectedRev = Number(baseRev || 0);
+    if (currentRev > 0 && expectedRev !== currentRev) {
+      return {
+        ok: true,
+        conflict: true,
+        rev: currentRev,
+        updatedAt: current.updatedAt || '',
+        state: current.state
+      };
+    }
+
+    const newRev = currentRev + 1;
+    const nowIso = new Date().toISOString();
+    safeState.updatedAt = safeState.updatedAt || nowIso;
+    const payload = JSON.stringify({
+      rev: newRev,
+      updatedAt: nowIso,
+      state: safeState
+    });
+    if (payload.length > MAX_CLOUD_STATE_CHARS) {
+      return { ok: false, error: 'payload_too_large' };
+    }
+
+    let file = findCloudSyncFile();
+    if (file) {
+      file.setContent(payload);
+    } else {
+      const folder = getOrCreateCloudSyncFolder();
+      file = folder.createFile(CLOUD_SYNC_FILE_NAME, payload, MimeType.PLAIN_TEXT);
+      try {
+        file.setSharing(DriveApp.Access.PRIVATE, DriveApp.Permission.NONE);
+      } catch (shareErr) {
+        // Default newly created Drive file is already private
+      }
+    }
+
+    const props = PropertiesService.getScriptProperties();
+    props.setProperty(CLOUD_SYNC_FILE_ID_PROP, file.getId());
+    props.setProperty(CLOUD_SYNC_REV_PROP, String(newRev));
+    props.setProperty(CLOUD_SYNC_UPDATED_PROP, nowIso);
+
+    return {
+      ok: true,
+      conflict: false,
+      rev: newRev,
+      updatedAt: nowIso
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: 'cloud_write_failed',
+      detail: String(err && err.message || err).slice(0, 160)
+    };
+  } finally {
+    try { lock.releaseLock(); } catch (e) {}
+  }
 }
 
 function getAllowedUserId() {
@@ -463,6 +617,15 @@ function doPost(e) {
       return jsonOutput(pushLineMessage(getAllowedUserId(), body.text, body.imageDataUrl));
     }
 
+    // 支援 MyCloudOffice V2.8 跨裝置雙向同步（存為工作 Google Drive 私密檔，強制剔除 settings）
+    if (body && body.action === 'sync_push') {
+      const token = String(body.token || '');
+      if (!SECRET_TOKEN || token !== SECRET_TOKEN) {
+        return jsonOutput({ ok: false, error: 'unauthorized' });
+      }
+      return jsonOutput(writeCloudSyncSnapshot(body.state, body.baseRev));
+    }
+
     const events = Array.isArray(body.events) ? body.events : [];
     const sheet = getOrCreateQueueSheet();
 
@@ -639,14 +802,22 @@ function doGet(e) {
 
   if (action === 'ping') {
     const canPush = Boolean(LINE_CHANNEL_ACCESS_TOKEN && LINE_CHANNEL_ACCESS_TOKEN.trim() && getAllowedUserId());
+    const props = PropertiesService.getScriptProperties();
     return jsonOutput({
       ok: true,
       pendingCount: getPendingCount(sheet),
       locked: Boolean(getAllowedUserId()),
       canPush: canPush,
       canPushImage: canPush,
-      version: '2.5'
+      canCloudSync: true,
+      cloudRev: Number(props.getProperty(CLOUD_SYNC_REV_PROP) || 0),
+      cloudUpdatedAt: String(props.getProperty(CLOUD_SYNC_UPDATED_PROP) || ''),
+      version: '2.8'
     });
+  }
+
+  if (action === 'sync_pull') {
+    return jsonOutput(Object.assign({ ok: true }, readCloudSyncSnapshot()));
   }
 
   if (action === 'push') {

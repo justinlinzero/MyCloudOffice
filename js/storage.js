@@ -604,6 +604,8 @@
         '描述跨部門卡關時，只寫客觀等待日期與待確認事項，語氣中性不責怪。',
         '常用對照：王經理＝採購部窗口；A 案＝年度設備更新案。'
       ],
+      playbookUpdatedAt: '',
+      deletedIds: {},
       workLogs: [
         {
           id: 'log_demo_1',
@@ -648,8 +650,239 @@
         aiMode: 'auto',
         lineGasUrl: '',
         lineGasToken: '',
+        cloudSyncEnabled: false,
+        cloudSyncRev: 0,
+        cloudSyncAt: '',
         theme: 'dark'
       }
+    };
+  }
+
+  function createEmptyState(existingSettings) {
+    const nowIso = new Date().toISOString();
+    const seed = createSeedState();
+    return {
+      version: 1,
+      updatedAt: nowIso,
+      tasks: [],
+      proposals: [],
+      workLogs: [],
+      playbook: [],
+      playbookUpdatedAt: nowIso,
+      deletedIds: {},
+      reportDraft: {
+        mode: 'daily',
+        dailyDate: todayStr(),
+        dailyText: '',
+        reviewRange: 'quarter',
+        reviewText: '',
+        done: '',
+        inProgress: '',
+        blocked: '',
+        nextWeek: '',
+        range: 'week',
+        project: 'all',
+        updatedAt: nowIso
+      },
+      settings: Object.assign({}, seed.settings, existingSettings || {})
+    };
+  }
+
+  function isPureDemoState(st) {
+    if (!st || typeof st !== 'object') return true;
+    const tasks = Array.isArray(st.tasks) ? st.tasks : [];
+    const proposals = Array.isArray(st.proposals) ? st.proposals : [];
+    const workLogs = Array.isArray(st.workLogs) ? st.workLogs : [];
+    if (tasks.length === 0 && proposals.length === 0 && workLogs.length === 0) {
+      return true;
+    }
+    const allDemoTasks = tasks.every((t) => String((t && t.id) || '').startsWith('t_demo_'));
+    const allDemoProps = proposals.every((p) => String((p && p.id) || '').startsWith('p_demo_'));
+    const allDemoLogs = workLogs.every((l) => String((l && l.id) || '').startsWith('log_demo_'));
+    return allDemoTasks && allDemoProps && allDemoLogs;
+  }
+
+  function pruneDeletedIds(map) {
+    const out = {};
+    if (!map || typeof map !== 'object') return out;
+    const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
+    Object.keys(map).forEach((id) => {
+      const ts = String(map[id] || '');
+      const ms = Date.parse(ts);
+      if (id && !isNaN(ms) && ms >= cutoff) {
+        out[id] = ts;
+      }
+    });
+    return out;
+  }
+
+  function recordDeletion(state, id) {
+    if (!state || !id) return;
+    state.deletedIds = pruneDeletedIds(state.deletedIds);
+    state.deletedIds[String(id)] = new Date().toISOString();
+  }
+
+  function sanitizeStateForCloud(state) {
+    const seed = createSeedState();
+    return {
+      version: 1,
+      updatedAt: (state && state.updatedAt) || new Date().toISOString(),
+      tasks: Array.isArray(state && state.tasks) ? state.tasks : [],
+      proposals: Array.isArray(state && state.proposals) ? state.proposals : [],
+      workLogs: Array.isArray(state && state.workLogs) ? state.workLogs : [],
+      playbook: Array.isArray(state && state.playbook) ? state.playbook : [],
+      playbookUpdatedAt: (state && state.playbookUpdatedAt) || '',
+      reportDraft: Object.assign({}, seed.reportDraft, (state && state.reportDraft) || {}),
+      deletedIds: pruneDeletedIds(state && state.deletedIds)
+    };
+  }
+
+  function stableContentSignature(st) {
+    if (!st || typeof st !== 'object') return '';
+    const seed = createSeedState();
+    const sortById = (arr) => (Array.isArray(arr) ? arr.slice() : [])
+      .filter(Boolean)
+      .sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
+    const del = pruneDeletedIds(st.deletedIds);
+    const delSorted = {};
+    Object.keys(del).sort().forEach((k) => { delSorted[k] = del[k]; });
+    return JSON.stringify({
+      tasks: sortById(st.tasks),
+      proposals: sortById(st.proposals),
+      workLogs: sortById(st.workLogs),
+      playbook: Array.isArray(st.playbook) ? st.playbook : [],
+      reportDraft: Object.assign({}, seed.reportDraft, st.reportDraft || {}),
+      deletedIds: delSorted
+    });
+  }
+
+  function statesContentEqual(a, b) {
+    return stableContentSignature(a) === stableContentSignature(b);
+  }
+
+  function mergeStates(localState, remoteState) {
+    const seed = createSeedState();
+    const localSettings = Object.assign({}, seed.settings, (localState && localState.settings) || {});
+    if (!remoteState || typeof remoteState !== 'object') {
+      return localState;
+    }
+
+    const localIsDemo = isPureDemoState(localState);
+    const remoteIsDemo = isPureDemoState(remoteState);
+    if (localIsDemo && !remoteIsDemo) {
+      return {
+        version: 1,
+        updatedAt: remoteState.updatedAt || new Date().toISOString(),
+        tasks: Array.isArray(remoteState.tasks) ? remoteState.tasks.slice() : [],
+        proposals: Array.isArray(remoteState.proposals) ? remoteState.proposals.slice() : [],
+        workLogs: Array.isArray(remoteState.workLogs) ? remoteState.workLogs.slice() : [],
+        playbook: Array.isArray(remoteState.playbook) ? remoteState.playbook.slice() : seed.playbook,
+        playbookUpdatedAt: remoteState.playbookUpdatedAt || remoteState.updatedAt || '',
+        deletedIds: pruneDeletedIds(remoteState.deletedIds),
+        reportDraft: Object.assign({}, seed.reportDraft, remoteState.reportDraft || {}),
+        settings: localSettings
+      };
+    }
+    if (remoteIsDemo && !localIsDemo) {
+      return Object.assign({}, localState, { settings: localSettings });
+    }
+
+    // Merge tombstones taking the newer timestamp per ID
+    const rawLocalDel = (localState && localState.deletedIds && typeof localState.deletedIds === 'object') ? localState.deletedIds : {};
+    const rawRemoteDel = (remoteState.deletedIds && typeof remoteState.deletedIds === 'object') ? remoteState.deletedIds : {};
+    const mergedDelRaw = Object.assign({}, rawLocalDel);
+    Object.keys(rawRemoteDel).forEach((id) => {
+      const rTs = String(rawRemoteDel[id] || '');
+      const lTs = String(mergedDelRaw[id] || '');
+      if (!lTs || rTs > lTs) mergedDelRaw[id] = rTs;
+    });
+    const mergedDeleted = pruneDeletedIds(mergedDelRaw);
+
+    function itemTs(item) {
+      return String((item && (item.updatedAt || item.createdAt)) || '');
+    }
+
+    function mergeById(localArr, remoteArr) {
+      const lList = Array.isArray(localArr) ? localArr : [];
+      const rList = Array.isArray(remoteArr) ? remoteArr : [];
+      const map = new Map();
+      const order = [];
+
+      lList.forEach((item) => {
+        if (!item || !item.id) return;
+        const id = String(item.id);
+        map.set(id, item);
+        order.push(id);
+      });
+
+      const newRemoteIds = [];
+      rList.forEach((item) => {
+        if (!item || !item.id) return;
+        const id = String(item.id);
+        if (!map.has(id)) {
+          map.set(id, item);
+          newRemoteIds.push(id);
+        } else {
+          const existing = map.get(id);
+          if (itemTs(item) > itemTs(existing)) {
+            map.set(id, item);
+          }
+        }
+      });
+
+      const combinedIds = newRemoteIds.concat(order);
+      const out = [];
+      combinedIds.forEach((id) => {
+        const item = map.get(id);
+        if (!item) return;
+        const delTs = mergedDeleted[id];
+        if (delTs && delTs >= itemTs(item)) return;
+        out.push(item);
+      });
+      return out;
+    }
+
+    const tasks = mergeById(localState && localState.tasks, remoteState.tasks);
+    const workLogs = mergeById(localState && localState.workLogs, remoteState.workLogs)
+      .sort((a, b) => {
+        const cmpDate = String(b.date || '').localeCompare(String(a.date || ''));
+        if (cmpDate !== 0) return cmpDate;
+        const cmpTime = String(b.time || '').localeCompare(String(a.time || ''));
+        if (cmpTime !== 0) return cmpTime;
+        return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+      });
+    const proposals = mergeById(localState && localState.proposals, remoteState.proposals)
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
+    const localPbTs = String((localState && (localState.playbookUpdatedAt || localState.updatedAt)) || '');
+    const remotePbTs = String(remoteState.playbookUpdatedAt || remoteState.updatedAt || '');
+    const useRemotePb = remotePbTs > localPbTs && Array.isArray(remoteState.playbook);
+    const playbook = useRemotePb
+      ? remoteState.playbook.slice()
+      : (Array.isArray(localState && localState.playbook) ? localState.playbook.slice() : seed.playbook);
+    const playbookUpdatedAt = useRemotePb
+      ? (remoteState.playbookUpdatedAt || remoteState.updatedAt || '')
+      : ((localState && localState.playbookUpdatedAt) || '');
+
+    const localDraft = Object.assign({}, seed.reportDraft, (localState && localState.reportDraft) || {});
+    const remoteDraft = Object.assign({}, seed.reportDraft, remoteState.reportDraft || {});
+    const reportDraft = String(remoteDraft.updatedAt || '') > String(localDraft.updatedAt || '') ? remoteDraft : localDraft;
+
+    const localUpd = String((localState && localState.updatedAt) || '');
+    const remoteUpd = String(remoteState.updatedAt || '');
+    const updatedAt = remoteUpd > localUpd ? remoteUpd : (localUpd || new Date().toISOString());
+
+    return {
+      version: 1,
+      updatedAt,
+      tasks,
+      proposals,
+      workLogs,
+      playbook,
+      playbookUpdatedAt,
+      deletedIds: mergedDeleted,
+      reportDraft,
+      settings: localSettings
     };
   }
 
@@ -670,6 +903,8 @@
         proposals: Array.isArray(parsed.proposals) ? parsed.proposals : fallback.proposals,
         workLogs: Array.isArray(parsed.workLogs) ? parsed.workLogs : [],
         playbook: Array.isArray(parsed.playbook) ? parsed.playbook : fallback.playbook,
+        playbookUpdatedAt: parsed.playbookUpdatedAt || '',
+        deletedIds: (parsed.deletedIds && typeof parsed.deletedIds === 'object') ? parsed.deletedIds : {},
         reportDraft: Object.assign({}, fallback.reportDraft, parsed.reportDraft || {}),
         settings: Object.assign({}, fallback.settings, parsed.settings || {})
       };
@@ -815,6 +1050,8 @@
       proposals: Array.isArray(parsed.proposals) ? parsed.proposals : [],
       workLogs: Array.isArray(parsed.workLogs) ? parsed.workLogs : [],
       playbook: Array.isArray(parsed.playbook) ? parsed.playbook : seed.playbook,
+      playbookUpdatedAt: parsed.playbookUpdatedAt || '',
+      deletedIds: (parsed.deletedIds && typeof parsed.deletedIds === 'object') ? parsed.deletedIds : {},
       reportDraft: Object.assign({}, seed.reportDraft, parsed.reportDraft || {}),
       settings: Object.assign({}, seed.settings, parsed.settings || {})
     };
@@ -841,6 +1078,13 @@
     buildReviewContextPack,
     getStorageUsage,
     createSeedState,
+    createEmptyState,
+    isPureDemoState,
+    pruneDeletedIds,
+    recordDeletion,
+    sanitizeStateForCloud,
+    statesContentEqual,
+    mergeStates,
     loadState,
     saveState,
     resetDemoData,

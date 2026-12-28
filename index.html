@@ -18,7 +18,7 @@
       }
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="./styles.css?v=2.7.1">
+  <link rel="stylesheet" href="./styles.css?v=2.8">
 </head>
 <body>
   <header class="app-header">
@@ -47,6 +47,7 @@
 
       <div class="header-actions">
         <button type="button" class="folder-pill" id="folder-status-btn">連結資料夾</button>
+        <button type="button" class="cloud-pill" id="cloud-sync-pill" hidden>雲端同步</button>
         <span class="engine-pill" id="engine-status-pill">試玩模式</span>
         <button type="button" class="theme-toggle-btn header-icon-btn" id="theme-toggle-btn" aria-label="切換深淺色" title="切換淺色模式">☀</button>
         <button type="button" class="header-icon-btn" id="open-sop-btn" aria-label="新手 SOP" title="新手 SOP">?</button>
@@ -413,6 +414,24 @@
           <div id="line-test-result" class="test-result" style="margin-top: 12px;" hidden></div>
         </article>
 
+        <!-- 跨裝置同步 -->
+        <article class="card card-full" id="cloud-sync-card">
+          <div class="card-head">
+            <div class="title-group">
+              <h2 class="section-title">跨裝置同步</h2>
+              <button type="button" class="help-btn" data-help="cloudSync" aria-label="跨裝置同步說明">?</button>
+            </div>
+            <span class="status-tag" id="cloud-sync-tag">未開啟</span>
+          </div>
+
+          <p class="folder-sync-meta" id="cloud-sync-meta">共用上方工作專用 GAS 暗號，在手機與公司電腦間自動雙向同步（私密檔、不含金鑰）。</p>
+
+          <div class="btn-row">
+            <button type="button" class="btn btn-primary" id="cloud-sync-toggle-btn">開啟同步</button>
+            <button type="button" class="btn btn-secondary" id="cloud-sync-now-btn" hidden>立即同步</button>
+          </div>
+        </article>
+
         <!-- AI 職場手冊 -->
         <article class="card">
           <div class="card-head">
@@ -490,7 +509,7 @@
               <h2 class="section-title">資料備份</h2>
             </div>
             <div class="btn-row-compact">
-              <span class="status-tag" id="app-version-tag">V2.7.1</span>
+              <span class="status-tag" id="app-version-tag">V2.8</span>
               <span class="status-tag" id="storage-usage-tag">容量計算中</span>
             </div>
           </div>
@@ -508,6 +527,7 @@
             <button type="button" class="btn btn-secondary" id="import-json-btn">匯入 JSON</button>
             <button type="button" class="btn btn-soft" id="export-md-btn">匯出總表</button>
             <button type="button" class="btn btn-soft" id="check-update-btn">檢查更新</button>
+            <button type="button" class="btn btn-danger-ghost" id="clear-data-btn">清空資料</button>
             <button type="button" class="btn btn-danger-ghost" id="reset-demo-btn">重置示範</button>
           </div>
         </article>
@@ -841,10 +861,10 @@
   <!-- 通知吐司 -->
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
-  <script defer src="./js/storage.js?v=2.7.1"></script>
-  <script defer src="./js/ai.js?v=2.7.1"></script>
-  <script defer src="./js/folderSync.js?v=2.7.1"></script>
-  <script defer src="./js/lineSync.js?v=2.7.1"></script>
-  <script defer src="./js/app.js?v=2.7.1"></script>
+  <script defer src="./js/storage.js?v=2.8"></script>
+  <script defer src="./js/ai.js?v=2.8"></script>
+  <script defer src="./js/folderSync.js?v=2.8"></script>
+  <script defer src="./js/lineSync.js?v=2.8"></script>
+  <script defer src="./js/app.js?v=2.8"></script>
 </body>
 </html>

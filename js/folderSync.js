@@ -9,7 +9,7 @@
   const BOARD_FILE = 'BOARD.md';
   const QUEUE_FILE = 'AI_QUEUE.md';
   const CLAUDE_FILE = 'CLAUDE.md';
-  const CLAUDE_SPEC_MARKER = '<!-- mco-claude-spec: v2.7 -->';
+  const CLAUDE_SPEC_MARKER = '<!-- mco-claude-spec: v2.8 -->';
   const LOGS_DIR = 'logs';
   const INBOX_DIR = 'inbox';
   const PROCESSED_DIR = 'processed';
@@ -158,6 +158,8 @@
       proposals: Array.isArray(state.proposals) ? state.proposals : [],
       workLogs: Array.isArray(state.workLogs) ? state.workLogs : [],
       playbook: Array.isArray(state.playbook) ? state.playbook : [],
+      playbookUpdatedAt: state.playbookUpdatedAt || '',
+      deletedIds: (state.deletedIds && typeof state.deletedIds === 'object') ? state.deletedIds : {},
       reportDraft: Object.assign({
         mode: 'daily',
         dailyDate: window.MCO.Storage.todayStr(),
@@ -185,6 +187,8 @@
       proposals: Array.isArray(diskObj.proposals) ? diskObj.proposals : [],
       workLogs: Array.isArray(diskObj.workLogs) ? diskObj.workLogs : [],
       playbook: Array.isArray(diskObj.playbook) ? diskObj.playbook : seed.playbook,
+      playbookUpdatedAt: diskObj.playbookUpdatedAt || '',
+      deletedIds: (diskObj.deletedIds && typeof diskObj.deletedIds === 'object') ? diskObj.deletedIds : {},
       reportDraft: Object.assign({}, seed.reportDraft, diskObj.reportDraft || {}),
       settings: Object.assign({}, seed.settings, localSettings || {})
     };
@@ -311,6 +315,7 @@
       '- **絕對不要刪除**使用者既有的任務、原稿日誌或職場手冊規則，除非使用者明確指示。',
       '- **絕對不要捏造**未出現在檔案或脈絡中的日期、金額、人名或承諾。',
       '- **保持合法 UTF-8 JSON**：寫回 `state.json` 前請自我檢查 JSON 語法是否完整無尾逗號。',
+      '- **跨裝置雙向同步（V2.8）**：`state.json` 會與使用者的手機版 MyCloudOffice 雙向合併。修改任務或原稿時請一併更新該筆的 `updatedAt`（ISO 時間字串），並保留既有 `deletedIds` 欄位勿清空。',
       '- 完成後請簡短條列回報：「新增幾張提案卡、完成幾筆 AI 任務草稿、補齊/歸檔幾筆原稿日誌」。',
       ''
     ].join('\n');

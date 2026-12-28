@@ -367,6 +367,66 @@ button {
   background: var(--primary);
 }
 
+.cloud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border-strong);
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.cloud-pill::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #94A3B8;
+  flex-shrink: 0;
+}
+
+.cloud-pill:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.cloud-pill.connected {
+  background: var(--emerald-soft);
+  color: var(--emerald);
+  border-color: var(--emerald-border);
+}
+
+.cloud-pill.connected::before {
+  background: var(--emerald);
+}
+
+.cloud-pill.syncing {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: var(--primary);
+}
+
+.cloud-pill.syncing::before {
+  background: var(--primary);
+}
+
+.cloud-pill.error {
+  background: var(--rose-soft);
+  color: var(--rose);
+  border-color: var(--rose-border);
+}
+
+.cloud-pill.error::before {
+  background: var(--rose);
+}
+
 /* ==================== Main & Views ==================== */
 .app-main {
   max-width: 1440px;
@@ -1910,6 +1970,11 @@ button {
 
   .folder-pill {
     display: none;
+  }
+
+  .cloud-pill {
+    padding: 4px 10px;
+    font-size: 0.78rem;
   }
 }
 
