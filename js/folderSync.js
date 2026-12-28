@@ -9,7 +9,7 @@
   const BOARD_FILE = 'BOARD.md';
   const QUEUE_FILE = 'AI_QUEUE.md';
   const CLAUDE_FILE = 'CLAUDE.md';
-  const CLAUDE_SPEC_MARKER = '<!-- mco-claude-spec: v2.8 -->';
+  const CLAUDE_SPEC_MARKER = '<!-- mco-claude-spec: v2.15 -->';
   const LOGS_DIR = 'logs';
   const INBOX_DIR = 'inbox';
   const PROCESSED_DIR = 'processed';
@@ -40,18 +40,18 @@
   }
 
   function getClaudePrompt() {
-    return '請閱讀本資料夾的 CLAUDE.md（冷熱分離 V2.7），優先看 BOARD.md 與 state.json 掌握最新現況；處理 inbox/ 的新訊息與 AI_QUEUE.md 的交辦任務，需要查歷史或寫日報/考核回顧時再翻 logs/YYYY-MM.md。完成後更新 state.json 與 BOARD.md。';
+    return '請閱讀本資料夾的 CLAUDE.md（V2.15 雙向同步），優先看 BOARD.md 與 state.json 掌握最新現況；處理 inbox/ 的新訊息與 AI_QUEUE.md 的交辦任務，需要查歷史或寫日報/考核回顧時再翻 logs/YYYY-MM.md。完成後務必更新 state.json（含該筆與頂層 updatedAt）並同步 BOARD.md / logs/YYYY-MM.md，保留既有 deletedIds、customTags 與 boardViews。';
   }
 
   function getClaudeHandoffPrompt() {
     return [
-      '我們剛剛把 MyCloudOffice 升級到 V2.7（冷熱分離＋考核回顧架構），請幫我做一次無縫交接：',
-      '1. 先重新閱讀 22_MyCloudOffice/CLAUDE.md（V2.7 規範）。',
-      '2. 檢視現有的 state.json、BOARD.md 與 logs/ 資料夾（請不要刪除或覆蓋我原本已有的任務與規則）。',
-      '3. 請把我這陣子在對話裡跟你提過的威士波工作紀錄與歷史進度（如老化機、COC 測試機、AOI、MES、魚骨夾具等原稿與關鍵日期），整理回填到 logs/2026-12.md（冷資料原稿，按日期保留原話）與 state.json 的 workLogs 陣列（避免重複寫入）。',
+      '我們剛剛把 MyCloudOffice 升級到 V2.15（冷熱分離＋雙向同步強化），請幫我做一次無縫交接：',
+      '1. 先重新閱讀 22_MyCloudOffice/CLAUDE.md（V2.15 規範）。',
+      '2. 檢視現有的 state.json、BOARD.md 與 logs/ 資料夾（請不要刪除或覆蓋我原本已有的任務、規則、customTags、boardViews 與 deletedIds）。',
+      '3. 雙向同步鐵則：MyCloudOffice 網頁與手機以 state.json 為唯一合併來源（不回讀 .md）。以後每次新增日誌或修改任務進度，務必同步寫入 state.json（含該筆與頂層 updatedAt），再一併更新 BOARD.md 與 logs/YYYY-MM.md。',
       '4. 最新的任務現況與未結案尾項維持在 state.json（tasks）與 BOARD.md（熱資料），不要把舊月份的過期進度混進最新狀態。',
       '5. 以後當我說「寫今日日報」請用我的 LINE 群精簡格式（M/D、按設備分類、1/2/3 條列、結尾「以上」）；當我說「整理週報 / 防呆清單 / 試用期或年度考核」再依對應月份讀 logs/，並順便提醒我補上可量化的成果或隱性價值。',
-      '完成後請簡短條列回報：新增/補齊了幾筆原稿日誌、目前幾個進行中重點任務。'
+      '完成後請簡短條列回報：目前 state.json 有幾筆 tasks、幾筆 workLogs、最新日誌日期到哪一天。'
     ].join('\n');
   }
 
@@ -268,7 +268,7 @@
   function buildClaudeInstructionsMd() {
     return [
       CLAUDE_SPEC_MARKER,
-      '# MyCloudOffice × Claude Code 協作說明書（CLAUDE.md · V2.7 冷熱分離）',
+      '# MyCloudOffice × Claude Code 協作說明書（CLAUDE.md · V2.15 雙向同步）',
       '',
       '歡迎使用 **MyCloudOffice** 本機同步工作區。本資料夾由使用者透過公司 OneDrive 與 MyCloudOffice 網頁介面共同維護，所有機密資料皆留在本機與公司環境內。',
       '',
@@ -308,6 +308,9 @@
       '  - `text`（100% 原始原稿內容，勿任意改寫原意）',
       '  - `imageDataUrl`（選填，圖片附件）、`createdAt`（ISO 時間字串）',
       '- `playbook`: 個人 AI 職場手冊規則（字串陣列）',
+      '- `customTags` / `customTagsUpdatedAt`：使用者自訂的原稿 `#標籤` 清單（請原樣保留勿清空）',
+      '- `boardViews` / `boardViewsUpdatedAt`：使用者自訂的看板視角與版面設定（請原樣保留勿清空）',
+      '- `deletedIds`：跨裝置刪除紀錄表（請原樣保留勿清空，避免已刪項目復活）',
       '- `reportDraft`: 報告草稿物件（`mode`: `daily` | `weekly` | `review`、`dailyDate`、`dailyText`、`reviewRange`、`reviewText`、`done`、`inProgress`、`blocked`、`nextWeek`、`range`、`project`、`updatedAt`）',
       '',
       '## 標準作業流程',
@@ -333,7 +336,7 @@
       '- **絕對不要刪除**使用者既有的任務、原稿日誌或職場手冊規則，除非使用者明確指示。',
       '- **絕對不要捏造**未出現在檔案或脈絡中的日期、金額、人名或承諾。',
       '- **保持合法 UTF-8 JSON**：寫回 `state.json` 前請自我檢查 JSON 語法是否完整無尾逗號。',
-      '- **跨裝置雙向同步（V2.8）**：`state.json` 會與使用者的手機版 MyCloudOffice 雙向合併。修改任務或原稿時請一併更新該筆的 `updatedAt`（ISO 時間字串），並保留既有 `deletedIds` 欄位勿清空。',
+      '- **跨裝置雙向同步鐵則（V2.15）**：網頁與手機**只以 `state.json` 為唯一合併來源（不回讀 `.md`）**。每次新增日誌或修改任務時，**務必同步寫入 `state.json`（含該筆 `updatedAt` 與頂層 `updatedAt` ISO 時間字串）**，再更新 `BOARD.md` 與 `logs/YYYY-MM.md`，否則網頁與手機不會看到你的更新！並請保留既有 `deletedIds`、`customTags` 與 `boardViews` 欄位勿清空。',
       '- 完成後請簡短條列回報：「新增幾張提案卡、完成幾筆 AI 任務草稿、補齊/歸檔幾筆原稿日誌」。',
       ''
     ].join('\n');

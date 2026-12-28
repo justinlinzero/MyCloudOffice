@@ -3,7 +3,7 @@
   const AI = window.MCO.AI;
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
-  const APP_VERSION = 'V2.14.1';
+  const APP_VERSION = 'V2.15';
   const INBOX_DRAFT_KEY = 'mco_inbox_draft_v1';
   const WORKLOG_EDIT_DRAFT_KEY = 'mco_worklog_edit_draft_v1';
 
@@ -40,6 +40,8 @@
   let cloudSaveTimer = null;
   let cloudSyncUiState = 'idle';
   let lastCloudAutoSyncAt = 0;
+  let diskPollTimer = null;
+  let remindedFolderReconnect = false;
   let worklogFilter = 'today';
   let worklogSearch = '';
   let worklogShowAll = false;
@@ -260,6 +262,36 @@
     });
   }
 
+  async function writeToFolderAutoMerge() {
+    if (!FS || !FS.isConnected()) return { ok: false, reason: 'not_connected' };
+    const res = await FS.writeStateToFolder(state);
+    if (res && res.conflict) {
+      const syncRes = await FS.syncFromFolder(state, buildInboxProposalFromFile);
+      if (syncRes && syncRes.ok && syncRes.state) {
+        state = syncRes.state;
+        S.saveState(state);
+        renderToday();
+        renderBoard();
+        renderReport();
+        renderSettings();
+        updateGlobalBadges();
+        scheduleCloudPush(600);
+        folderHasUpdates = false;
+        updateFolderSyncUI();
+        return { ok: true, mergedConflict: true };
+      }
+      folderHasUpdates = true;
+      updateFolderSyncUI();
+      return { ok: false, conflict: true };
+    }
+    if (res && res.ok) {
+      folderHasUpdates = false;
+      updateFolderSyncUI();
+      return { ok: true, mergedConflict: false };
+    }
+    return res || { ok: false };
+  }
+
   function persist(opts) {
     const options = opts || {};
     const ok = S.saveState(state);
@@ -269,13 +301,11 @@
     if (FS && FS.isConnected() && !options.skipFolder) {
       clearTimeout(folderSaveTimer);
       folderSaveTimer = setTimeout(async () => {
-        const res = await FS.writeStateToFolder(state);
-        if (res && res.conflict) {
-          folderHasUpdates = true;
-          updateFolderSyncUI();
+        const res = await writeToFolderAutoMerge();
+        if (res && res.mergedConflict) {
+          showToast('已自動合併 Claude Code 最新更動並同步！', 'success');
+        } else if (res && res.conflict) {
           showToast('資料夾已有外部更新，請先點「同步資料夾」', 'error');
-        } else if (res && res.ok) {
-          updateFolderSyncUI();
         }
       }, 250);
     }
@@ -2340,15 +2370,17 @@
       scheduleCloudPush(500);
 
       if (FS && FS.isConnected()) {
-        const res = await FS.writeStateToFolder(state);
+        const res = await writeToFolderAutoMerge();
         if (res && res.conflict) {
-          folderHasUpdates = true;
-          updateFolderSyncUI();
           showToast('資料夾已有外部更新，請先點「同步資料夾」', 'error');
         } else {
-          updateFolderSyncUI();
           const prompt = FS.getClaudePrompt() + (sharedNote ? '\n\n本次補充要求：' + sharedNote : '');
-          copyToClipboard(prompt, '已將 ' + targets.length + ' 項任務寫入 AI_QUEUE.md 並複製合併指令！');
+          copyToClipboard(
+            prompt,
+            res && res.mergedConflict
+              ? '已合併外部更動，並將 ' + targets.length + ' 項任務寫入 AI_QUEUE.md！'
+              : '已將 ' + targets.length + ' 項任務寫入 AI_QUEUE.md 並複製合併指令！'
+          );
         }
       } else {
         copyToClipboard(
@@ -2468,14 +2500,16 @@
       scheduleCloudPush(500);
 
       if (FS && FS.isConnected()) {
-        const res = await FS.writeStateToFolder(state);
+        const res = await writeToFolderAutoMerge();
         if (res && res.conflict) {
-          folderHasUpdates = true;
-          updateFolderSyncUI();
           showToast('資料夾已有外部更新，請先點「同步資料夾」', 'error');
         } else {
-          updateFolderSyncUI();
-          copyToClipboard(FS.getClaudePrompt(), '已寫入 AI_QUEUE.md 並複製指令，請貼給 Claude Code');
+          copyToClipboard(
+            FS.getClaudePrompt(),
+            res && res.mergedConflict
+              ? '已自動合併外部更動、寫入 AI_QUEUE.md 並複製指令！'
+              : '已寫入 AI_QUEUE.md 並複製指令，請貼給 Claude Code'
+          );
         }
       } else {
         copyToClipboard(
@@ -5323,6 +5357,11 @@
       } else if (localChanged) {
         showToast('☁️ 已自動同步其他裝置的最新進度', 'success');
       }
+
+      if ((localChanged || mode === 'manual') && FS && FS.getStatus().permissionState === 'needs_permission' && !remindedFolderReconnect) {
+        remindedFolderReconnect = true;
+        showToast('已同步雲端！請點上方「重連權限」才會寫入 OneDrive 給 Claude Code', 'error');
+      }
     } finally {
       isSyncingCloud = false;
       updateCloudSyncUI();
@@ -5339,6 +5378,7 @@
       return;
     }
     folderHasUpdates = false;
+    remindedFolderReconnect = false;
     if (res.mode === 'loaded') {
       applySyncedState(res.state, { triggerAutoCloud: true });
       showToast('已載入「' + res.folderName + '」既有資料！', 'success');
@@ -5357,6 +5397,7 @@
       return;
     }
     folderHasUpdates = false;
+    remindedFolderReconnect = false;
     applySyncedState(res.state, { triggerAutoCloud: true });
     const extra = res.inboxImported > 0 ? '，並匯入 ' + res.inboxImported + ' 筆新訊息' : '';
     showToast('已重新連線並完成同步' + extra, 'success');
@@ -5517,6 +5558,20 @@
       if (st.permissionState === 'connected') {
         await handleSyncFolder(true);
       }
+      if (diskPollTimer) clearInterval(diskPollTimer);
+      diskPollTimer = setInterval(async () => {
+        if (document.hidden || !FS.isConnected() || isSyncingFolder || isSyncingCloud) return;
+        const diff = await FS.checkExternalChanges();
+        if (!diff || (!diff.stateChanged && diff.inboxCount === 0)) return;
+        const activeTag = document.activeElement && document.activeElement.tagName;
+        const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+        if (overlayStack.length === 0 && !isTyping) {
+          await handleSyncFolder(true);
+        } else {
+          folderHasUpdates = true;
+          updateFolderSyncUI();
+        }
+      }, 15000);
     }
 
     if (LS) {

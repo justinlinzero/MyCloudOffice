@@ -1,6 +1,6 @@
 # MyCloudOffice
 
-**MyCloudOffice** 是一款公私分明、人機協作的個人雲端辦公室 PWA 網頁 App（目前為 **V2.14.1 一鍵批次交給 AI ＋ 雙向同步強化版**）。預設採用低眩光深色系，並支援頂部一鍵切換深／淺色與 **`?` 新手 SOP 圖示**。不需安裝 Node.js 或任何建置工具，網頁只是乾淨的操作面板，工作資料保存在公司本機同步的 **OneDrive 資料夾**，並可選用工作專用 Google Drive 私密檔實現 **手機 ↔ 公司電腦 ↔ Claude Code** 雙向自動同步。
+**MyCloudOffice** 是一款公私分明、人機協作的個人雲端辦公室 PWA 網頁 App（目前為 **V2.15 全自動雙向同步 Claude Code ＋ 批次派工版**）。預設採用低眩光深色系，並支援頂部一鍵切換深／淺色與 **`?` 新手 SOP 圖示**。不需安裝 Node.js 或任何建置工具，網頁只是乾淨的操作面板，工作資料保存在公司本機同步的 **OneDrive 資料夾**，並可選用工作專用 Google Drive 私密檔實現 **手機 ↔ 公司電腦 ↔ Claude Code** 雙向自動同步。
 
 ---
 
@@ -44,7 +44,7 @@
 - **`BOARD.md`**：給人眼與 AI 快速閱讀的**熱資料**任務總表（此刻最新進度）。
 - **`AI_QUEUE.md`**：所有狀態為 `ai_working` 的交辦任務摘要清單，附上完整雙視角欄位與職場手冊。
 - **`logs/YYYY-MM.md`**：按月自動分檔的**冷資料**原稿日誌（100% 保留原話，如同文檔 A），只在查歷史、寫日報、整理防呆清單或考核時翻閱。
-- **`CLAUDE.md`**：寫給公司版 Claude Code 的 V2.8 協作說明書（連結資料夾時自動升級並保留 `## 自訂補充` 段落）。在 **設定 → 資料夾同步** 點 **交接指令**，即可一鍵複製提示詞給既有的 Claude Code 對話做無縫交接。
+- **`CLAUDE.md`**：寫給公司版 Claude Code 的 **V2.15 雙向同步協作說明書**（連結資料夾時自動升級並保留 `## 自訂補充` 段落，明確規範以 `state.json` 為唯一合併來源並保留 `customTags`、`boardViews` 與 `deletedIds`）。在 **設定 → 資料夾同步** 點 **交接指令**，即可一鍵複製提示詞給既有的 Claude Code 對話做無縫交接。網頁端亦內建 **15 秒本機自動偵測**、**寫入衝突自動合併**與 **`重連權限` 提醒**，讓 Claude Code ↔ 公司網頁 ↔ 手機三方保持同步。
 - **`inbox/` 與 `inbox/processed/`**：外部收件匣（支援 Power Automate 匯出的 `.json`、`.eml`、`.txt`、`.md`），匯入後會自動歸檔至 `inbox/processed/`。
 
 ---
@@ -60,7 +60,7 @@
 ## 檔案結構
 
 - `index.html`、`styles.css`：主頁面、彈窗、響應式預設深色樣式與深／淺色一鍵切換（頂部 `☀` / `☾` 按鈕）及 `?` 新手 SOP 圖示。
-- `manifest.json`、`icon.svg`、`sw.js`：PWA 設定與離線快取（`mycloudoffice-v2.14.1`，繞過 HTTP 快取並在偵測新版後自動重載）。
+- `manifest.json`、`icon.svg`、`sw.js`：PWA 設定與離線快取（`mycloudoffice-v2.15`，繞過 HTTP 快取並在偵測新版後自動重載）。
 - `js/storage.js`：本機 `localStorage` 儲存、原稿日誌（`workLogs`）與日報產生器、示範資料、JSON 備份還原與 Markdown 脈絡打包。
 - `js/ai.js`：雙引擎 AI 核心（預設免金鑰內建試玩引擎＋可選接上 Gemini API）。
 - `js/folderSync.js`：File System Access API 本機資料夾雙向同步、`logs/YYYY-MM.md` 按月歸檔、`inbox/` 解析歸檔與 `CLAUDE.md` / `AI_QUEUE.md` / 交接指令產生器。
