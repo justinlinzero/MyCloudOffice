@@ -3,7 +3,7 @@
   const AI = window.MCO.AI;
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
-  const APP_VERSION = 'V2.8.2';
+  const APP_VERSION = 'V2.9';
   const INBOX_DRAFT_KEY = 'mco_inbox_draft_v1';
   const WORKLOG_EDIT_DRAFT_KEY = 'mco_worklog_edit_draft_v1';
 
@@ -43,6 +43,7 @@
   let worklogSearch = '';
   let worklogShowAll = false;
   let skipNextAutoLog = false;
+  let reportClosureCollapsed = false;
 
   const HELP_CONTENT = {
     briefing: {
@@ -80,7 +81,8 @@
       items: [
         '採 5 欄狀態驅動：待處理 → 交給 AI → 待我拍板 → 等對方回覆 → 已完成。',
         '把任務拖進「交給 AI」或點擊按鈕，AI 會自動整理草稿與 3 個應對方案並移至「待我拍板」。',
-        '在「等對方回覆」會自動計算等待天數，超過 3 天可一鍵「草擬催辦」。'
+        '在「等對方回覆」會自動計算等待天數，超過 3 天可一鍵「草擬催辦」。',
+        '卡片與任務詳情會溫和提醒可補齊的欄位（選填，絕不阻擋存檔），方便未來報告閉環。'
       ]
     },
     report: {
@@ -89,6 +91,7 @@
         '「今日日報」：自動抓取當日原稿日誌與任務進度，整理成 LINE 群習慣的 1 / 2 / 3 以上格式，編輯後可按「傳到 LINE」或「複製純文字」。',
         '「例會週報」：自動彙整四段式例會草稿，並支援「濃縮重點 / 改得委婉 / 補上日期」快速潤飾。',
         '「考核回顧」：彙整平時標記的 #成果、#異常、#決策 與已完成任務，並主動提醒缺少量化數字的成果，方便試用期與年度考核。',
+        '頂部可收合的「報告閉環提醒」只做選填提示，點擊膠囊可直跳補寫，不補也不影響產生報告。',
         '開會時可按「提詞模式」放大全螢幕照著報，或按「複製給 AI」請 Claude Code 檢查與補上量化亮點。'
       ]
     },
@@ -993,6 +996,11 @@
       bodyHtml = '<div class="claude-queue-badge">待 Claude 處理</div>';
     }
 
+    const closureHint = typeof S.getTaskClosureHints === 'function' ? S.getTaskClosureHints(t) : { cardTag: '' };
+    const hintBadge = closureHint.cardTag
+      ? '<span class="tag tag-hint">' + esc(closureHint.cardTag) + '</span>'
+      : '';
+
     return (
       '<article class="task-card ' + (isRunningAI ? 'card-ai-loading ' : '') + agingClass + '" draggable="true" data-task-id="' + esc(t.id) + '">' +
         '<div class="task-card-tags">' +
@@ -1000,6 +1008,7 @@
           sourceTags +
           prioBadge +
           waitBadge +
+          hintBadge +
         '</div>' +
         '<h3 class="task-card-title">' + esc(t.title) + '</h3>' +
         bodyHtml +
@@ -1211,8 +1220,48 @@
     }
   }
 
+  function renderReportClosureBanner() {
+    const banner = $('report-closure-banner');
+    const titleEl = $('report-closure-title');
+    const chipsEl = $('report-closure-chips');
+    const toggleBtn = $('report-closure-toggle-btn');
+    if (!banner || !titleEl || !chipsEl || !toggleBtn || typeof S.getReportClosureAudit !== 'function') return;
+
+    const project = getReportMode() === 'weekly'
+      ? ((state.reportDraft && state.reportDraft.project) || 'all')
+      : 'all';
+    const audit = S.getReportClosureAudit(state, { project });
+
+    if (audit.totalIncomplete === 0) {
+      banner.hidden = true;
+      return;
+    }
+
+    banner.hidden = false;
+    titleEl.textContent = '報告閉環提醒（' + audit.totalIncomplete + ' 項可補）';
+    toggleBtn.textContent = reportClosureCollapsed ? '展開' : '收合';
+    chipsEl.hidden = reportClosureCollapsed;
+
+    const topItems = audit.items.slice(0, 5);
+    const chipsHtml = topItems.map((item) => {
+      const rawTitle = String(item.title || '未命名任務');
+      const shortTitle = rawTitle.length > 14 ? rawTitle.slice(0, 14) + '…' : rawTitle;
+      return (
+        '<button type="button" class="closure-jump-chip" data-closure-task="' + esc(item.taskId) + '" data-closure-field="' + esc(item.primaryFieldId) + '">' +
+          '<span>' + esc(shortTitle) + '</span>' +
+          '<span class="closure-jump-meta">' + esc(item.primaryLabel) + '</span>' +
+        '</button>'
+      );
+    }).join('');
+    const moreHtml = audit.totalIncomplete > 5
+      ? '<span class="field-note">另有 ' + (audit.totalIncomplete - 5) + ' 項</span>'
+      : '';
+    chipsEl.innerHTML = chipsHtml + moreHtml;
+  }
+
   async function renderReport() {
     updateGlobalBadges();
+    renderReportClosureBanner();
 
     const mode = getReportMode();
     const dailyModeBtn = $('report-mode-daily');
@@ -1430,6 +1479,33 @@
     openOverlay('worklog-modal');
   }
 
+  function updateTaskModalClosureHint() {
+    const hintEl = $('task-closure-hint');
+    if (!hintEl || typeof S.getTaskClosureHints !== 'function') return;
+    const draftTask = {
+      status: $('task-status').value || 'todo',
+      title: $('task-title').value || '',
+      dueDate: $('task-due-date').value || '',
+      waitingOn: $('task-waiting-on').value || '',
+      waitingSince: $('task-waiting-since').value || '',
+      goal: $('task-goal').value || '',
+      summary: $('task-summary').value || '',
+      blocker: $('task-blocker').value || ''
+    };
+    const hint = S.getTaskClosureHints(draftTask);
+    if (hint.complete) {
+      hintEl.className = 'task-closure-hint is-complete';
+      hintEl.textContent = '✓ 報告閉環齊全（可直接用於週報與考核）';
+      return;
+    }
+    hintEl.className = 'task-closure-hint has-missing';
+    hintEl.innerHTML =
+      '<span class="closure-hint-label">可順手補齊（選填）：</span>' +
+      hint.missing.map((m) =>
+        '<button type="button" class="closure-field-chip" data-focus-field="' + esc(m.fieldId) + '">' + esc(m.label) + '</button>'
+      ).join('');
+  }
+
   /* ==================== Modals ==================== */
   function populateTaskModal(task) {
     $('task-modal-title').textContent = task.id ? '任務詳情' : '新增任務';
@@ -1466,9 +1542,10 @@
 
     $('task-delete-btn').hidden = !task.id;
     $('task-run-ai-btn').hidden = !task.id;
+    updateTaskModalClosureHint();
   }
 
-  function openTaskModal(taskId) {
+  function openTaskModal(taskId, focusFieldId) {
     updateProjectDatalist();
     if (!taskId) {
       populateTaskModal({
@@ -1484,6 +1561,15 @@
       populateTaskModal(task);
     }
     openOverlay('task-modal');
+    if (focusFieldId) {
+      setTimeout(() => {
+        const target = $(focusFieldId);
+        if (target) {
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          target.focus();
+        }
+      }, 60);
+    }
   }
 
   function saveTaskFromModal() {
@@ -1550,6 +1636,10 @@
     closeOverlay('task-modal');
     renderBoard();
     renderToday();
+    renderReportClosureBanner();
+    if (activeTab === 'report' && getReportMode() === 'review') {
+      renderReviewStats(S.buildReviewSummary(state, state.reportDraft.reviewRange || 'quarter'));
+    }
 
     if (becameDoneTask) {
       setTimeout(() => openSettleModal(becameDoneTask), 120);
@@ -1965,6 +2055,22 @@
         return;
       }
 
+      const focusFieldBtn = e.target.closest('[data-focus-field]');
+      if (focusFieldBtn) {
+        const field = $(focusFieldBtn.dataset.focusField);
+        if (field) {
+          field.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          field.focus();
+        }
+        return;
+      }
+
+      const closureJumpBtn = e.target.closest('[data-closure-task]');
+      if (closureJumpBtn) {
+        openTaskModal(closureJumpBtn.dataset.closureTask, closureJumpBtn.dataset.closureField);
+        return;
+      }
+
       const cardEl = e.target.closest('.task-card');
       if (cardEl && !e.target.closest('button')) {
         openTaskModal(cardEl.dataset.taskId);
@@ -2338,7 +2444,13 @@
     });
     $('add-task-btn').addEventListener('click', () => openTaskModal(''));
 
-    // Task modal buttons
+    // Task modal buttons & live closure hints
+    ['task-title', 'task-status', 'task-due-date', 'task-waiting-on', 'task-waiting-since', 'task-goal', 'task-summary', 'task-blocker'].forEach((fid) => {
+      const el = $(fid);
+      if (!el) return;
+      el.addEventListener('input', updateTaskModalClosureHint);
+      el.addEventListener('change', updateTaskModalClosureHint);
+    });
     $('task-save-btn').addEventListener('click', saveTaskFromModal);
     $('task-delete-btn').addEventListener('click', () => {
       const id = $('task-id').value;
@@ -2404,6 +2516,13 @@
     });
 
     // Report controls
+    const closureToggleBtn = $('report-closure-toggle-btn');
+    if (closureToggleBtn) {
+      closureToggleBtn.addEventListener('click', () => {
+        reportClosureCollapsed = !reportClosureCollapsed;
+        renderReportClosureBanner();
+      });
+    }
     const dailyTextEl = $('daily-report-text');
     if (dailyTextEl) {
       dailyTextEl.addEventListener('input', (e) => {
@@ -2488,6 +2607,7 @@
     $('report-project').addEventListener('change', (e) => {
       state.reportDraft.project = e.target.value;
       persist();
+      renderReportClosureBanner();
     });
 
     $('generate-report-btn').addEventListener('click', async () => {

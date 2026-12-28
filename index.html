@@ -18,7 +18,7 @@
       }
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="./styles.css?v=2.8.2">
+  <link rel="stylesheet" href="./styles.css?v=2.9">
 </head>
 <body>
   <header class="app-header">
@@ -262,6 +262,17 @@
           <button type="button" class="btn btn-secondary" id="report-send-line-btn" hidden>傳到 LINE</button>
         </div>
       </div>
+
+      <article class="card report-closure-banner" id="report-closure-banner" hidden>
+        <div class="closure-banner-head">
+          <div class="closure-banner-title-wrap">
+            <span class="closure-banner-title" id="report-closure-title">報告閉環提醒</span>
+            <span class="field-note">選填參考，不影響產生報告</span>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="report-closure-toggle-btn">收合</button>
+        </div>
+        <div class="closure-chips-row" id="report-closure-chips"></div>
+      </article>
 
       <article class="card report-daily-panel" id="report-daily-panel">
         <div class="report-block-head">
@@ -509,7 +520,7 @@
               <h2 class="section-title">資料備份</h2>
             </div>
             <div class="btn-row-compact">
-              <span class="status-tag" id="app-version-tag">V2.8.2</span>
+              <span class="status-tag" id="app-version-tag">V2.9</span>
               <span class="status-tag" id="storage-usage-tag">容量計算中</span>
             </div>
           </div>
@@ -566,6 +577,7 @@
       </div>
       <div class="modal-body">
         <input type="hidden" id="task-id">
+        <div class="task-closure-hint" id="task-closure-hint" aria-live="polite"></div>
 
         <div class="form-grid-2">
           <label class="field span-2">
@@ -861,10 +873,10 @@
   <!-- 通知吐司 -->
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
-  <script defer src="./js/storage.js?v=2.8.2"></script>
-  <script defer src="./js/ai.js?v=2.8.2"></script>
-  <script defer src="./js/folderSync.js?v=2.8.2"></script>
-  <script defer src="./js/lineSync.js?v=2.8.2"></script>
-  <script defer src="./js/app.js?v=2.8.2"></script>
+  <script defer src="./js/storage.js?v=2.9"></script>
+  <script defer src="./js/ai.js?v=2.9"></script>
+  <script defer src="./js/folderSync.js?v=2.9"></script>
+  <script defer src="./js/lineSync.js?v=2.9"></script>
+  <script defer src="./js/app.js?v=2.9"></script>
 </body>
 </html>

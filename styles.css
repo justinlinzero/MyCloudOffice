@@ -2213,3 +2213,132 @@ button {
     min-width: 0;
   }
 }
+
+/* ==================== V2.9 Task Closure Hints ==================== */
+.tag-hint {
+  background: transparent;
+  color: var(--ink-muted);
+  border: 1px dashed var(--border-strong);
+  font-weight: 600;
+}
+
+.task-closure-hint {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.88rem;
+  color: var(--ink-secondary);
+}
+
+.task-closure-hint.is-complete {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+  color: var(--emerald);
+  font-weight: 700;
+}
+
+.task-closure-hint.has-missing {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+}
+
+.closure-hint-label {
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.closure-field-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--amber-border);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.82rem;
+  font-weight: 600;
+  transition: border-color 0.15s, color 0.15s;
+}
+
+.closure-field-chip:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.report-closure-banner {
+  margin-bottom: 16px;
+  padding: 14px 18px;
+  border-style: dashed;
+  border-color: var(--border-strong);
+  background: var(--surface);
+}
+
+.closure-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.closure-banner-title-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.closure-banner-title {
+  font-weight: 700;
+  font-size: 0.96rem;
+  color: var(--ink);
+}
+
+.closure-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.closure-jump-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: 0.86rem;
+  font-weight: 600;
+  max-width: 100%;
+  transition: all 0.15s;
+}
+
+.closure-jump-chip:hover {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.closure-jump-meta {
+  color: var(--amber);
+  font-size: 0.8rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .report-closure-banner {
+    padding: 12px 14px;
+  }
+
+  .closure-jump-chip {
+    font-size: 0.82rem;
+    padding: 5px 10px;
+  }
+}

@@ -416,6 +416,96 @@
     return Math.max(0, diff);
   }
 
+  function getTaskClosureHints(task) {
+    const t = task || {};
+    const status = String(t.status || 'todo');
+    const title = String(t.title || '').trim();
+    const goal = String(t.goal || '').trim();
+    const dueDate = String(t.dueDate || '').trim();
+    const waitingOn = String(t.waitingOn || '').trim();
+    const waitingSince = String(t.waitingSince || '').trim();
+    const summary = String(t.summary || '').trim();
+    const blocker = String(t.blocker || '').trim();
+    const missing = [];
+    let cardTag = '';
+
+    if (status === 'waiting') {
+      if (!waitingOn) missing.push({ key: 'waitingOn', label: '缺等待對象', fieldId: 'task-waiting-on' });
+      if (!waitingSince) missing.push({ key: 'waitingSince', label: '缺起算日', fieldId: 'task-waiting-since' });
+      if (!blocker) missing.push({ key: 'blocker', label: '缺卡點', fieldId: 'task-blocker' });
+      if (!waitingOn) cardTag = '缺等待對象';
+      else if (!waitingSince) cardTag = '缺起算日';
+    } else if (status === 'done') {
+      if (!summary) {
+        missing.push({ key: 'summary', label: '缺結案摘要', fieldId: 'task-summary' });
+      } else if (!/\d/.test(title + ' ' + summary)) {
+        missing.push({ key: 'metric', label: '補量化成果', fieldId: 'task-summary' });
+      }
+      if (!goal) missing.push({ key: 'goal', label: '補原定目標', fieldId: 'task-goal' });
+      if (!summary) cardTag = '補結案摘要';
+      else if (!/\d/.test(title + ' ' + summary)) cardTag = '補量化成果';
+    } else {
+      if (!goal) missing.push({ key: 'goal', label: '缺目標', fieldId: 'task-goal' });
+      if (!dueDate) missing.push({ key: 'dueDate', label: '缺到期日', fieldId: 'task-due-date' });
+      if (!summary) missing.push({ key: 'summary', label: '缺進度', fieldId: 'task-summary' });
+      if (!goal) cardTag = '可補目標';
+      else if (!dueDate) cardTag = '可補日期';
+    }
+
+    return {
+      missing,
+      complete: missing.length === 0,
+      cardTag
+    };
+  }
+
+  function getReportClosureAudit(state, opts) {
+    const options = opts || {};
+    const projFilter = options.project || 'all';
+    const today = todayStr();
+    const tasks = state && Array.isArray(state.tasks) ? state.tasks : [];
+    const collected = [];
+
+    tasks.forEach((t) => {
+      if (!t || !t.id) return;
+      if (projFilter !== 'all' && t.project !== projFilter) return;
+      const hint = getTaskClosureHints(t);
+      if (hint.complete) return;
+
+      const keys = hint.missing.map((m) => m.key);
+      let rank = 4;
+      if (t.status === 'done' && (keys.includes('summary') || keys.includes('metric'))) {
+        rank = 1;
+      } else if (t.status === 'waiting' && (keys.includes('waitingOn') || keys.includes('blocker'))) {
+        rank = 2;
+      } else if (
+        t.status !== 'done' &&
+        t.status !== 'waiting' &&
+        (t.priority === 'high' || (t.dueDate && t.dueDate <= today))
+      ) {
+        rank = 3;
+      }
+
+      collected.push({
+        rank,
+        taskId: t.id,
+        title: t.title || '未命名任務',
+        project: t.project || '一般工作',
+        status: t.status || 'todo',
+        missing: hint.missing,
+        primaryLabel: hint.missing[0].label,
+        primaryFieldId: hint.missing[0].fieldId
+      });
+    });
+
+    collected.sort((a, b) => a.rank - b.rank);
+    const items = collected.map(({ rank, ...rest }) => rest);
+    return {
+      totalIncomplete: items.length,
+      items
+    };
+  }
+
   function genId(prefix) {
     return (prefix || 'id') + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
   }
@@ -1068,6 +1158,8 @@
     nowTimeStr,
     offsetDate,
     daysSince,
+    getTaskClosureHints,
+    getReportClosureAudit,
     genId,
     extractTagsFromText,
     detectProjectFromText,

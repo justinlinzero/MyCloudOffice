@@ -1,15 +1,15 @@
-const CACHE_NAME = 'mycloudoffice-v2.8.2';
+const CACHE_NAME = 'mycloudoffice-v2.9';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css?v=2.8.2',
+  './styles.css?v=2.9',
   './manifest.json',
   './icon.svg',
-  './js/storage.js?v=2.8.2',
-  './js/ai.js?v=2.8.2',
-  './js/folderSync.js?v=2.8.2',
-  './js/lineSync.js?v=2.8.2',
-  './js/app.js?v=2.8.2'
+  './js/storage.js?v=2.9',
+  './js/ai.js?v=2.9',
+  './js/folderSync.js?v=2.9',
+  './js/lineSync.js?v=2.9',
+  './js/app.js?v=2.9'
 ];
 
 self.addEventListener('install', (event) => {
