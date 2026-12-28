@@ -864,6 +864,7 @@
         cloudSyncEnabled: false,
         cloudSyncRev: 0,
         cloudSyncAt: '',
+        workLogLastModified: '',
         theme: 'dark'
       }
     };
@@ -1162,14 +1163,416 @@
     }
   }
 
+  /* ==================== V2.16 Work Log Doc Parser & Storage Maintenance ==================== */
+  function hashShort(str) {
+    let h = 2166136261;
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36);
+  }
+
+  function normalizeComparableText(str) {
+    return String(str || '')
+      .replace(/^\s*(?:[-*•]\s*(?:\[\s*[xX ]?\s*\]\s*)?|\d+[.)、]?\s*)/, '')
+      .replace(/[\s,，。、;；:：!！?？()（）\[\]【】"'`·\-_]+/g, '')
+      .toLowerCase();
+  }
+
+  function cleanSectionProjectName(rawSection, knownProjects) {
+    const cleaned = String(rawSection || '')
+      .replace(/(?:廠商)?裝機進度$/, '')
+      .replace(/進度$/, '')
+      .replace(/[:：]+$/, '')
+      .trim();
+    if (!cleaned) return '';
+    const lower = cleaned.toLowerCase();
+    const list = Array.isArray(knownProjects) ? knownProjects : [];
+    for (let i = 0; i < list.length; i++) {
+      const p = String(list[i] || '').trim();
+      if (!p) continue;
+      const pl = p.toLowerCase();
+      if (pl === lower || pl.includes(lower) || lower.includes(pl)) {
+        return p;
+      }
+    }
+    return cleaned;
+  }
+
+  function inferYearForMonthDay(month, day) {
+    const now = new Date();
+    const nowYear = now.getFullYear();
+    const nowMonth = now.getMonth() + 1;
+    const yr = month > nowMonth + 2 ? nowYear - 1 : nowYear;
+    return yr + '-' + pad2(month) + '-' + pad2(day);
+  }
+
+  function isTemplateOrNoiseLine(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return true;
+    if (/^(?:以上|結束|END)[。!！]?$/i.test(s)) return true;
+    if (/^[-*•]\s*\[\s*[xX ]?\s*\]\s*$/.test(s)) return true;
+    if (/^（(?:做完的事|決定了什麼|還沒做完的事)/.test(s)) return true;
+    if (s.includes('（做完的事') || s.includes('（決定了什麼') || s.includes('（還沒做完的事') || s.includes('某報告.xlsx')) return true;
+    if (/^=+$/.test(s) || /^-+$/.test(s)) return true;
+    return false;
+  }
+
+  function parseWorkLogDocument(rawText, knownProjects) {
+    const lines = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+    const projects = Array.isArray(knownProjects) ? knownProjects : [];
+    const results = [];
+    const seen = new Set();
+
+    let currentDate = '';
+    let currentSection = '';
+    let currentTag = '';
+
+    const applySectionHeader = (headerText) => {
+      const sec = String(headerText || '').replace(/[:：]+$/, '').trim();
+      if (!sec) return;
+      if (sec === '待確認' || sec === '待辦' || sec === '待處理') {
+        currentTag = '待確認';
+        currentSection = '';
+      } else if (sec === '完成' || sec === '已完成') {
+        currentTag = '成果';
+        currentSection = '';
+      } else if (sec === '決定' || sec === '決策') {
+        currentTag = '決策';
+        currentSection = '';
+      } else if (sec === '更新' || sec === 'Other' || sec === 'other' || sec === '備註 / 連結' || sec === '備註') {
+        currentTag = '';
+        currentSection = '';
+      } else {
+        currentTag = '';
+        currentSection = cleanSectionProjectName(sec, projects);
+      }
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = lines[i].trim();
+      if (!trimmed) continue;
+
+      // Full date heading: "## 2026-12-28" or "2026/12/28 老化機:"
+      const fullMatch = trimmed.match(/^(?:#{1,3}\s*)?(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})(?:\s+(.*))?$/);
+      if (fullMatch) {
+        const y = Number(fullMatch[1]);
+        const m = Number(fullMatch[2]);
+        const d = Number(fullMatch[3]);
+        if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+          currentDate = y + '-' + pad2(m) + '-' + pad2(d);
+          currentSection = '';
+          currentTag = '';
+          if (fullMatch[4] && fullMatch[4].trim()) {
+            applySectionHeader(fullMatch[4].trim());
+          }
+          continue;
+        }
+      }
+
+      // Short date heading: "12/28" or "12/08 老化機廠商裝機進度:"
+      const shortMatch = trimmed.match(/^(\d{1,2})\/(\d{1,2})(?:\s+(.*))?$/);
+      if (shortMatch) {
+        const m = Number(shortMatch[1]);
+        const d = Number(shortMatch[2]);
+        if (m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+          currentDate = inferYearForMonthDay(m, d);
+          currentSection = '';
+          currentTag = '';
+          if (shortMatch[3] && shortMatch[3].trim()) {
+            applySectionHeader(shortMatch[3].trim());
+          }
+          continue;
+        }
+      }
+
+      if (!currentDate) continue;
+      if (isTemplateOrNoiseLine(trimmed)) continue;
+
+      // Section header line (short line ending with colon, or bare known token)
+      if ((trimmed.length <= 24 && /[:：]$/.test(trimmed)) || /^(MES|AOI|COC|Other|老化機|老化裝機)$/i.test(trimmed)) {
+        applySectionHeader(trimmed);
+        continue;
+      }
+
+      const content = trimmed
+        .replace(/^(?:[-*•]\s*(?:\[\s*[xX ]?\s*\]\s*)?|\d+[.)、]\s*|\d+\s+)/, '')
+        .trim();
+      if (content.length < 3 || isTemplateOrNoiseLine(content)) continue;
+
+      const norm = normalizeComparableText(content);
+      if (norm.length < 2) continue;
+      const dedupKey = currentDate + '|' + norm;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+
+      const proj = currentSection || detectProjectFromText(content, projects);
+      const tagSet = new Set(extractTagsFromText(content));
+      if (currentTag) tagSet.add(currentTag);
+      if (/異常|微漏|滲漏|漏水|碰破|弄斷|壓裂|故障|NG/i.test(content)) tagSet.add('異常');
+      if (/待確認|when|何時|還未到|尚未|待提供|\?|？/i.test(content)) tagSet.add('待確認');
+      if (/已完成|已更換完成|已換完|已歸還|已上電|調試\s*ok|正常使用|已修復|已排除/i.test(content)) tagSet.add('成果');
+
+      results.push({
+        id: 'wl_doc_' + currentDate.replace(/-/g, '') + '_' + hashShort(norm),
+        date: currentDate,
+        project: proj || '一般紀錄',
+        text: content,
+        tags: Array.from(tagSet)
+      });
+    }
+    return results;
+  }
+
+  function extractMatchTokens(str) {
+    const s = String(str || '').toLowerCase();
+    const stopWords = new Set(['今天', '今日', '目前', '已經', '完成', '確認', '處理', '進度', '問題', '工作', '廠商', '相關', '需要', '這個', '那個', '我們', '他們', '進行', '開始', '預計', '後續', '部分', '項目', '一下', '一些', '已於', '一般', '紀錄']);
+    const tokens = new Set();
+    const alnum = s.match(/[a-z0-9]{2,}/g) || [];
+    alnum.forEach((tok) => {
+      if (tok !== 'ok' && tok !== 'pcs') tokens.add(tok);
+    });
+    const cjkRuns = s.match(/[\u4e00-\u9fff]{2,}/g) || [];
+    cjkRuns.forEach((run) => {
+      for (let i = 0; i <= run.length - 2; i++) {
+        const bi = run.slice(i, i + 2);
+        if (!stopWords.has(bi)) tokens.add(bi);
+      }
+    });
+    return tokens;
+  }
+
+  function syncWorkLogDocIntoState(state, rawText) {
+    if (!state || !rawText) return { addedLogs: 0, updatedTasks: [] };
+    if (!Array.isArray(state.workLogs)) state.workLogs = [];
+    if (!Array.isArray(state.tasks)) state.tasks = [];
+
+    const parsed = parseWorkLogDocument(rawText, getAllProjects(state));
+    if (parsed.length === 0) return { addedLogs: 0, updatedTasks: [] };
+
+    const deletedMap = (state.deletedIds && typeof state.deletedIds === 'object') ? state.deletedIds : {};
+    const existingIds = new Set();
+    const existingByDate = {};
+    state.workLogs.forEach((l) => {
+      if (!l) return;
+      if (l.id) existingIds.add(String(l.id));
+      const d = String(l.date || '');
+      if (!d) return;
+      if (!existingByDate[d]) existingByDate[d] = [];
+      const norm = normalizeComparableText(l.text);
+      if (norm) existingByDate[d].push(norm);
+    });
+
+    const nowIso = new Date().toISOString();
+    const today = todayStr();
+    const nowTime = nowTimeStr();
+    const newlyAdded = [];
+
+    parsed.forEach((entry) => {
+      if (existingIds.has(entry.id) || deletedMap[entry.id]) return;
+      const norm = normalizeComparableText(entry.text);
+      const sameDayNorms = existingByDate[entry.date] || [];
+      const isDup = sameDayNorms.some((ex) => {
+        if (ex === norm) return true;
+        if (norm.length >= 8 && ex.length >= 8 && (ex.includes(norm) || norm.includes(ex))) return true;
+        return false;
+      });
+      if (isDup) return;
+
+      const logObj = {
+        id: entry.id,
+        date: entry.date,
+        time: entry.date === today ? nowTime : '00:00',
+        project: entry.project,
+        source: 'work log',
+        tags: entry.tags,
+        text: entry.text,
+        imageDataUrl: '',
+        createdAt: nowIso,
+        updatedAt: nowIso
+      };
+      state.workLogs.push(logObj);
+      newlyAdded.push(logObj);
+      existingIds.add(entry.id);
+      if (!existingByDate[entry.date]) existingByDate[entry.date] = [];
+      existingByDate[entry.date].push(norm);
+    });
+
+    if (newlyAdded.length === 0) {
+      return { addedLogs: 0, updatedTasks: [] };
+    }
+
+    state.workLogs.sort((a, b) => {
+      const cmpD = String(b.date || '').localeCompare(String(a.date || ''));
+      if (cmpD !== 0) return cmpD;
+      return String(b.createdAt || b.time || '').localeCompare(String(a.createdAt || a.time || ''));
+    });
+
+    // Only auto-update task statuses from recent entries (last 3 days) so historical logs never revert current state
+    const recentCutoff = offsetDate(-3);
+    const updatedTaskIds = new Set();
+    const doneRe = /已完成|已換完|已排除|已結案|已修復|已更換完成|已歸還|已正常使用|已交付|調試\s*ok|已\s*ok/i;
+    const notDoneRe = /待完成|剩\s*\d|還有|未到|仍在處理|待改善|還待|待確認|有問題|還是會漏|還是有漏|微漏|滲漏/;
+    const waitingRe = /已交給|已請.{1,8}寄|已通知|已提出|待.{1,8}回覆|等.{1,8}回覆|待確認|待提供|何時|還未到|預計.{1,4}到/;
+
+    newlyAdded.forEach((entry) => {
+      if (!entry.date || entry.date < recentCutoff) return;
+      const eTokens = extractMatchTokens(entry.project + ' ' + entry.text);
+      if (eTokens.size === 0) return;
+
+      let bestTask = null;
+      let bestScore = 0;
+
+      state.tasks.forEach((t) => {
+        if (!t || t.status === 'done') return;
+        const tTokens = extractMatchTokens([t.title, t.project, t.blocker, t.goal].join(' '));
+        let overlap = 0;
+        eTokens.forEach((tok) => {
+          if (tTokens.has(tok)) overlap += 1;
+        });
+        const tp = String(t.project || '').trim().toLowerCase();
+        const ep = String(entry.project || '').trim().toLowerCase();
+        const projMatch = Boolean(tp && ep && tp !== '一般工作' && ep !== '一般紀錄' && (tp === ep || tp.includes(ep) || ep.includes(tp)));
+        const score = overlap + (projMatch ? 1 : 0);
+        if ((score >= 3 || (projMatch && overlap >= 2)) && score > bestScore) {
+          bestScore = score;
+          bestTask = t;
+        }
+      });
+
+      if (!bestTask) return;
+      const parts = entry.date.split('-');
+      const stamp = parts.length === 3 ? '[' + Number(parts[1]) + '/' + Number(parts[2]) + '] ' : '';
+      const shortSnippet = entry.text.slice(0, 14);
+      let changed = false;
+
+      if (!String(bestTask.summary || '').includes(shortSnippet)) {
+        const nextSum = stamp + entry.text + (bestTask.summary ? '｜' + bestTask.summary : '');
+        bestTask.summary = nextSum.slice(0, 320);
+        changed = true;
+      }
+
+      if (doneRe.test(entry.text) && !notDoneRe.test(entry.text)) {
+        bestTask.status = 'done';
+        bestTask.completedAt = entry.date || today;
+        changed = true;
+      } else if (waitingRe.test(entry.text) && bestTask.status !== 'waiting') {
+        bestTask.status = 'waiting';
+        if (!bestTask.waitingSince) bestTask.waitingSince = entry.date || today;
+        if (!bestTask.waitingOn) {
+          const wm = entry.text.match(/已交給([^\s,，。、]{2,6})|已請([^\s,，。、]{2,6})|待([^\s,，。、]{2,6})回覆|等([^\s,，。、]{2,6})回覆/);
+          if (wm) {
+            const who = (wm[1] || wm[2] || wm[3] || wm[4] || '').trim();
+            if (who) bestTask.waitingOn = who;
+          }
+        }
+        changed = true;
+      }
+
+      if (changed) {
+        bestTask.updatedAt = nowIso;
+        updatedTaskIds.add(bestTask.id);
+      }
+    });
+
+    return { addedLogs: newlyAdded.length, updatedTasks: Array.from(updatedTaskIds) };
+  }
+
+  function pruneOldImages(state, opts) {
+    if (!state || typeof state !== 'object') return { count: 0, freedBytes: 0 };
+    const options = opts || {};
+    const mode = options.mode || 'auto';
+    const targetBytes = Number(options.targetBytes) || (3.5 * 1024 * 1024);
+    const nowIso = new Date().toISOString();
+    let count = 0;
+    let freedBytes = 0;
+
+    const clearImg = (item, isLog) => {
+      if (!item || !item.imageDataUrl) return false;
+      const len = String(item.imageDataUrl).length;
+      item.imageDataUrl = '';
+      if (isLog && !String(item.text || '').trim()) {
+        item.text = '（舊截圖已自動瘦身）';
+      }
+      item.updatedAt = nowIso;
+      count += 1;
+      freedBytes += len * 2;
+      return true;
+    };
+
+    const currentBytes = () => {
+      try {
+        return JSON.stringify(state).length * 2;
+      } catch (err) {
+        return 0;
+      }
+    };
+
+    if (mode === 'all') {
+      (state.workLogs || []).forEach((l) => clearImg(l, true));
+      (state.tasks || []).forEach((t) => clearImg(t, false));
+      (state.proposals || []).forEach((p) => clearImg(p, false));
+      return { count, freedBytes };
+    }
+
+    // Tier 1: strip screenshots on done tasks > 14 days old and workLogs > 30 days old
+    (state.tasks || []).forEach((t) => {
+      if (t && t.status === 'done' && t.imageDataUrl) {
+        const refDate = toLocalDateStr(t.completedAt || t.updatedAt);
+        if (refDate && daysSince(refDate) >= 14) clearImg(t, false);
+      }
+    });
+    (state.workLogs || []).forEach((l) => {
+      if (l && l.imageDataUrl && l.date && daysSince(l.date) >= 30) {
+        clearImg(l, true);
+      }
+    });
+
+    if (mode === 'target' && currentBytes() > targetBytes) {
+      const candidates = [];
+      (state.workLogs || []).forEach((l) => {
+        if (l && l.imageDataUrl) candidates.push({ item: l, isLog: true, rank: 1, date: String(l.date || '') });
+      });
+      (state.tasks || []).forEach((t) => {
+        if (t && t.imageDataUrl) candidates.push({ item: t, isLog: false, rank: t.status === 'done' ? 2 : 3, date: toLocalDateStr(t.updatedAt || t.createdAt) });
+      });
+      (state.proposals || []).forEach((p) => {
+        if (p && p.imageDataUrl) candidates.push({ item: p, isLog: false, rank: 4, date: toLocalDateStr(p.createdAt) });
+      });
+      candidates.sort((a, b) => a.rank !== b.rank ? a.rank - b.rank : a.date.localeCompare(b.date));
+      for (let i = 0; i < candidates.length && currentBytes() > targetBytes; i++) {
+        clearImg(candidates[i].item, candidates[i].isLog);
+      }
+    }
+
+    return { count, freedBytes };
+  }
+
   function saveState(state) {
     try {
       state.updatedAt = new Date().toISOString();
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      let json = JSON.stringify(state);
+      if (json.length * 2 >= 3.75 * 1024 * 1024) {
+        pruneOldImages(state, { mode: 'auto' });
+        json = JSON.stringify(state);
+      }
+      if (json.length * 2 >= 4.25 * 1024 * 1024) {
+        pruneOldImages(state, { mode: 'target', targetBytes: 3.4 * 1024 * 1024 });
+        json = JSON.stringify(state);
+      }
+      localStorage.setItem(STORAGE_KEY, json);
       return true;
     } catch (err) {
-      console.warn('localStorage save failed:', err);
-      return false;
+      try {
+        pruneOldImages(state, { mode: 'target', targetBytes: 2.8 * 1024 * 1024 });
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+        return true;
+      } catch (err2) {
+        console.warn('localStorage save failed:', err2);
+        return false;
+      }
     }
   }
 
@@ -1335,6 +1738,9 @@
     getAllProjects,
     detectProjectFromText,
     formatMonthLogsMarkdown,
+    parseWorkLogDocument,
+    syncWorkLogDocIntoState,
+    pruneOldImages,
     buildDailyReportText,
     buildDailyReportContextPack,
     buildReviewSummary,

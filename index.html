@@ -18,7 +18,7 @@
       }
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="./styles.css?v=2.15.1">
+  <link rel="stylesheet" href="./styles.css?v=2.16">
 </head>
 <body>
   <header class="app-header">
@@ -452,6 +452,7 @@
           <div class="btn-row">
             <button type="button" class="btn btn-primary" id="cloud-sync-toggle-btn">開啟同步</button>
             <button type="button" class="btn btn-secondary" id="cloud-sync-now-btn" hidden>立即同步</button>
+            <button type="button" class="btn btn-soft" id="sync-worklog-btn" hidden>同步日誌檔</button>
           </div>
         </article>
 
@@ -532,7 +533,7 @@
               <h2 class="section-title">資料備份</h2>
             </div>
             <div class="btn-row-compact">
-              <span class="status-tag" id="app-version-tag">V2.15.1</span>
+              <span class="status-tag" id="app-version-tag">V2.16</span>
               <span class="status-tag" id="storage-usage-tag">容量計算中</span>
             </div>
           </div>
@@ -549,6 +550,7 @@
             <input type="file" id="import-json-input" accept="application/json,.json" hidden>
             <button type="button" class="btn btn-secondary" id="import-json-btn">匯入 JSON</button>
             <button type="button" class="btn btn-soft" id="export-md-btn">匯出總表</button>
+            <button type="button" class="btn btn-soft" id="prune-images-btn">清理舊圖</button>
             <button type="button" class="btn btn-soft" id="check-update-btn">檢查更新</button>
             <button type="button" class="btn btn-danger-ghost" id="clear-data-btn">清空資料</button>
             <button type="button" class="btn btn-danger-ghost" id="reset-demo-btn">重置示範</button>
@@ -1037,10 +1039,10 @@
   <!-- 通知吐司 -->
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
-  <script defer src="./js/storage.js?v=2.15.1"></script>
-  <script defer src="./js/ai.js?v=2.15.1"></script>
-  <script defer src="./js/folderSync.js?v=2.15.1"></script>
-  <script defer src="./js/lineSync.js?v=2.15.1"></script>
-  <script defer src="./js/app.js?v=2.15.1"></script>
+  <script defer src="./js/storage.js?v=2.16"></script>
+  <script defer src="./js/ai.js?v=2.16"></script>
+  <script defer src="./js/folderSync.js?v=2.16"></script>
+  <script defer src="./js/lineSync.js?v=2.16"></script>
+  <script defer src="./js/app.js?v=2.16"></script>
 </body>
 </html>

@@ -3,7 +3,7 @@
   const AI = window.MCO.AI;
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
-  const APP_VERSION = 'V2.15.1';
+  const APP_VERSION = 'V2.16';
   const INBOX_DRAFT_KEY = 'mco_inbox_draft_v1';
   const WORKLOG_EDIT_DRAFT_KEY = 'mco_worklog_edit_draft_v1';
 
@@ -42,6 +42,7 @@
   let lastCloudAutoSyncAt = 0;
   let diskPollTimer = null;
   let remindedFolderReconnect = false;
+  let isSyncingWorkLog = false;
   let worklogFilter = 'today';
   let worklogSearch = '';
   let worklogShowAll = false;
@@ -151,6 +152,7 @@
       title: '跨裝置雙向同步',
       items: [
         '共用上方工作專用 Google Apps Script 與專屬暗號，將進度存為你工作 Google Drive 裡的私密檔（MCO_Cloud_Sync/state_sync.json，預設完全不公開，且不含任何 API Key 或暗號）。',
+        '升級工作 Google 帳號的 Code.gs 至 V2.16 後，會自動偵測 mco/work log 的新內容，免貼上即補進原稿日誌，並保守比對近 3 天進度自動更新相關任務摘要與狀態（亦可點「同步日誌檔」）。',
         '手機改完會自動推送到雲端；公司筆電收到後會自動寫進 OneDrive 的 22_MyCloudOffice/，讓 Claude Code 同步讀到最新進度；Claude Code 改完也會反向推回手機。',
         '採用項目級智慧合併（含 90 天刪除紀錄保護與假資料防護），兩邊同時編輯也不會互相蓋掉。'
       ]
@@ -239,7 +241,7 @@
       reader.onload = () => {
         const img = new Image();
         img.onload = () => {
-          const maxW = 1000;
+          const maxW = 900;
           const scale = img.width > maxW ? maxW / img.width : 1;
           const w = Math.max(1, Math.round(img.width * scale));
           const h = Math.max(1, Math.round(img.height * scale));
@@ -247,9 +249,11 @@
           canvas.width = w;
           canvas.height = h;
           const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
           try {
-            resolve(canvas.toDataURL('image/jpeg', 0.78));
+            resolve(canvas.toDataURL('image/jpeg', 0.68));
           } catch (err) {
             resolve(String(reader.result));
           }
@@ -2853,9 +2857,9 @@
     }
     if (note) {
       if (usage.percent >= 75) {
-        note.textContent = '本機空間已用 ' + usage.percent + '%，建議先「匯出 JSON」備份並清理舊截圖附件避免無法儲存。';
+        note.textContent = '本機空間已用 ' + usage.percent + '%，存檔時會自動瘦身舊截圖（文字 100% 保留），亦可點「清理舊圖」。';
       } else {
-        note.textContent = '目前本機已用 ' + usage.percent + '%（約 ' + mbStr + ' MB）；資料保存在本機瀏覽器與已連結的 OneDrive 資料夾。';
+        note.textContent = '目前本機已用 ' + usage.percent + '%（約 ' + mbStr + ' MB）；達 75% 自動瘦身舊截圖，文字 100% 保留。';
       }
     }
   }
@@ -4733,6 +4737,40 @@
       checkUpdateBtn.addEventListener('click', handleCheckAppUpdate);
     }
 
+    const syncWorkLogBtn = $('sync-worklog-btn');
+    if (syncWorkLogBtn) {
+      syncWorkLogBtn.addEventListener('click', () => {
+        syncWorkLogFromDrive({ silent: false, force: true });
+      });
+    }
+
+    const pruneImagesBtn = $('prune-images-btn');
+    if (pruneImagesBtn) {
+      pruneImagesBtn.addEventListener('click', () => {
+        if (typeof S.pruneOldImages !== 'function') return;
+        let res = S.pruneOldImages(state, { mode: 'manual' });
+        if (res.count === 0) {
+          const totalImgs = (state.workLogs || []).filter((l) => l && l.imageDataUrl).length +
+            (state.tasks || []).filter((t) => t && t.imageDataUrl).length +
+            (state.proposals || []).filter((p) => p && p.imageDataUrl).length;
+          if (totalImgs === 0) {
+            showToast('目前沒有內嵌截圖需要清理');
+            return;
+          }
+          if (!window.confirm('目前沒有超過 14～30 天的舊截圖。要改清理全部 ' + totalImgs + ' 張內嵌截圖以釋放空間嗎？（文字與進度 100% 保留）')) {
+            return;
+          }
+          res = S.pruneOldImages(state, { mode: 'all' });
+        }
+        persist();
+        renderSettings();
+        renderToday();
+        renderBoard();
+        const mbFreed = (res.freedBytes / (1024 * 1024)).toFixed(2);
+        showToast('已清理 ' + res.count + ' 張截圖（約 ' + mbFreed + ' MB），文字 100% 保留！', 'success');
+      });
+    }
+
     $('import-json-btn').addEventListener('click', () => $('import-json-input').click());
     $('import-json-input').addEventListener('change', (e) => {
       const file = e.target.files && e.target.files[0];
@@ -5196,6 +5234,65 @@
     if (nowBtn) {
       nowBtn.hidden = !enabled;
     }
+    const wlBtn = $('sync-worklog-btn');
+    if (wlBtn) {
+      wlBtn.hidden = !configured;
+    }
+  }
+
+  async function syncWorkLogFromDrive(opts) {
+    const options = opts || {};
+    const silent = Boolean(options.silent);
+    const force = Boolean(options.force);
+    if (!LS || !LS.isConfigured(state.settings) || typeof LS.pullWorkLog !== 'function') return;
+    if (typeof S.syncWorkLogDocIntoState !== 'function') return;
+    if (isSyncingWorkLog) return;
+
+    isSyncingWorkLog = true;
+    const btn = $('sync-worklog-btn');
+    if (btn && !silent) {
+      btn.disabled = true;
+      btn.textContent = '同步中…';
+    }
+    try {
+      const since = force ? '' : String((state.settings && state.settings.workLogLastModified) || '');
+      const res = await LS.pullWorkLog(state.settings, since);
+      if (!res || !res.ok) {
+        if (!silent) {
+          showToast((res && res.message) || '同步 mco/work log 失敗', 'error');
+        }
+        return;
+      }
+      if (!res.found) {
+        if (!silent) showToast('在工作 Google 雲端找不到 mco/work log 檔案', 'error');
+        return;
+      }
+      if (!res.changed || !res.text) {
+        if (!silent) showToast('mco/work log 已是最新（自上次後無變更）', 'success');
+        return;
+      }
+      const r = S.syncWorkLogDocIntoState(state, res.text);
+      if (!state.settings) state.settings = {};
+      state.settings.workLogLastModified = res.updatedAt || new Date().toISOString();
+      if (r.addedLogs > 0 || r.updatedTasks.length > 0) {
+        persist();
+        renderToday();
+        renderBoard();
+        renderReport();
+        renderSettings();
+        const extra = r.updatedTasks.length > 0 ? '、更新 ' + r.updatedTasks.length + ' 項任務' : '';
+        showToast('已從 work log 同步 ' + r.addedLogs + ' 筆日誌' + extra + '！', 'success');
+      } else {
+        S.saveState(state);
+        if (!silent) showToast('mco/work log 已掃描，無新增日誌', 'success');
+      }
+    } finally {
+      isSyncingWorkLog = false;
+      if (btn && !silent) {
+        btn.disabled = false;
+        btn.textContent = '同步日誌檔';
+      }
+    }
   }
 
   function scheduleCloudPush(delayMs) {
@@ -5361,6 +5458,10 @@
       if ((localChanged || mode === 'manual') && FS && FS.getStatus().permissionState === 'needs_permission' && !remindedFolderReconnect) {
         remindedFolderReconnect = true;
         showToast('已同步雲端！請點上方「重連權限」才會寫入 OneDrive 給 Claude Code', 'error');
+      }
+
+      if (mode === 'auto' || mode === 'manual') {
+        syncWorkLogFromDrive({ silent: mode !== 'manual', force: mode === 'manual' });
       }
     } finally {
       isSyncingCloud = false;

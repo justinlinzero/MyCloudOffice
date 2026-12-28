@@ -148,8 +148,8 @@
 
   function compressDataUrl(dataUrl, options) {
     const opts = options || {};
-    const maxW = Number(opts.maxWidth) > 0 ? Number(opts.maxWidth) : 1000;
-    const initialQuality = Number(opts.quality) > 0 ? Number(opts.quality) : 0.78;
+    const maxW = Number(opts.maxWidth) > 0 ? Number(opts.maxWidth) : 900;
+    const initialQuality = Number(opts.quality) > 0 ? Number(opts.quality) : 0.68;
     const maxBytes = Number(opts.maxBytes) > 0 ? Number(opts.maxBytes) : 0;
 
     return new Promise((resolve) => {
@@ -211,6 +211,7 @@
         ok: true,
         pendingCount: Number(data.pendingCount || 0),
         canCloudSync: Boolean(data.canCloudSync) || (data.version && Number(data.version) >= 2.8),
+        canWorkLogSync: Boolean(data.canWorkLogSync) || (data.version && Number(data.version) >= 2.16),
         cloudRev: Number(data.cloudRev || 0),
         cloudUpdatedAt: String(data.cloudUpdatedAt || '')
       };
@@ -393,6 +394,39 @@
     }
   }
 
+  async function pullWorkLog(settings, sinceIso) {
+    if (!isConfigured(settings)) {
+      return { ok: false, message: '請先完成上方「LINE 收件橋接」設定' };
+    }
+    try {
+      const data = await fetchGasJson(buildUrl(settings.lineGasUrl, {
+        action: 'pull_worklog',
+        token: String(settings.lineGasToken || '').trim(),
+        since: String(sinceIso || '')
+      }));
+      if (!data || !data.ok) {
+        const err = data && data.error;
+        if (err === 'unauthorized') {
+          return { ok: false, message: '專屬暗號不正確，請確認與 Code.gs 的 SECRET_TOKEN 一致' };
+        }
+        if (err === 'unknown_action') {
+          return { ok: false, unsupported: true, message: 'GAS 腳本尚未升級至 V2.16，請更新 Code.gs 並部署新版本' };
+        }
+        return { ok: false, message: (data && data.detail) || err || '讀取 mco/work log 失敗' };
+      }
+      return {
+        ok: true,
+        found: Boolean(data.found),
+        changed: Boolean(data.changed),
+        updatedAt: String(data.updatedAt || ''),
+        fileName: String(data.fileName || ''),
+        text: String(data.text || '')
+      };
+    } catch (err) {
+      return { ok: false, message: '讀取 mco/work log 失敗：' + ((err && err.message) || '請確認網路連線') };
+    }
+  }
+
   window.MCO.LineSync = {
     isConfigured,
     normalizeUrl,
@@ -403,6 +437,7 @@
     pushMessage,
     pullCloudState,
     pushCloudState,
+    pullWorkLog,
     compressDataUrl,
     compressForLinePush
   };

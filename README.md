@@ -1,6 +1,6 @@
 # MyCloudOffice
 
-**MyCloudOffice** 是一款公私分明、人機協作的個人雲端辦公室 PWA 網頁 App（目前為 **V2.15.1 整合 `mco/work log` 原稿 ＋ 全自動雙向同步版**）。預設採用低眩光深色系，並支援頂部一鍵切換深／淺色與 **`?` 新手 SOP 圖示**。不需安裝 Node.js 或任何建置工具，網頁只是乾淨的操作面板，工作資料保存在公司本機同步的 **OneDrive 資料夾**，並可選用工作專用 Google Drive 私密檔實現 **手機 ↔ 公司電腦 ↔ Claude Code** 雙向自動同步。
+**MyCloudOffice** 是一款公私分明、人機協作的個人雲端辦公室 PWA 網頁 App（目前為 **V2.16 自動同步 `mco/work log` ＋ 智慧更新狀態 ＋ 自動空間維護版**）。預設採用低眩光深色系，並支援頂部一鍵切換深／淺色與 **`?` 新手 SOP 圖示**。不需安裝 Node.js 或任何建置工具，網頁只是乾淨的操作面板，工作資料保存在公司本機同步的 **OneDrive 資料夾**，並可選用工作專用 Google Drive 私密檔實現 **手機 ↔ 公司電腦 ↔ Claude Code** 雙向自動同步。
 
 ---
 
@@ -32,7 +32,8 @@
 - **共用的橋接**：直接沿用既有的工作專用 Google GAS 網址與專屬暗號，不需額外架站或申請 IT 權限。
 - **私密快照與零金鑰外流**：資料保存在工作 Google Drive 的私密檔 **`MCO_Cloud_Sync/state_sync.json`**（預設不公開分享），且前／後端皆會強制剔除 `settings`（API Key、GAS 網址、暗號）。
 - **智慧項目級合併**：採用 `rev` 樂觀鎖、90 天刪除紀錄（`deletedIds`）與示範假資料防護，兩邊同時修改不會互相覆蓋。
-- **自動連動 Claude Code**：手機更新會自動同步回公司筆電的 OneDrive `22_MyCloudOffice/`（`state.json`、`BOARD.md`、`logs/YYYY-MM.md`）；Claude Code 改完後，網頁偵測到 OneDrive 變更也會自動推回手機。
+- **自動連動 Claude Code 與 `mco/work log`（V2.16）**：升級工作 Google 帳號的 `Code.gs` 至 **V2.16** 後，系統會自動偵測你在 **`mco/work log`** 的新增原稿，**免手動貼上**即自動寫入 `workLogs`、保守比對近 3 天進度**自動更新相關任務摘要與狀態**（完成／等對方回覆），並同步回公司 OneDrive `22_MyCloudOffice/`（`state.json`、`BOARD.md`、`logs/YYYY-MM.md`）；亦可隨時在 **設定 → 跨裝置同步** 點 **`同步日誌檔`**。
+- **三層自動空間維護（V2.16）**：貼上與 LINE 收進來的截圖會自動優化壓縮；本機容量達 **75%** 自動瘦身已完成超過 14 天的任務與超過 30 天的舊日誌截圖（達 **85%** 或存檔滿載時會再從最舊截圖依序釋放空間，**文字與進度 100% 保留**）。**設定 → 資料備份** 亦提供一鍵 **`清理舊圖`**。
 
 ---
 
@@ -60,7 +61,7 @@
 ## 檔案結構
 
 - `index.html`、`styles.css`：主頁面、彈窗、響應式預設深色樣式與深／淺色一鍵切換（頂部 `☀` / `☾` 按鈕）及 `?` 新手 SOP 圖示。
-- `manifest.json`、`icon.svg`、`sw.js`：PWA 設定與離線快取（`mycloudoffice-v2.15.1`，繞過 HTTP 快取並在偵測新版後自動重載）。
+- `manifest.json`、`icon.svg`、`sw.js`：PWA 設定與離線快取（`mycloudoffice-v2.16`，繞過 HTTP 快取並在偵測新版後自動重載）。
 - `js/storage.js`：本機 `localStorage` 儲存、原稿日誌（`workLogs`）與日報產生器、示範資料、JSON 備份還原與 Markdown 脈絡打包。
 - `js/ai.js`：雙引擎 AI 核心（預設免金鑰內建試玩引擎＋可選接上 Gemini API）。
 - `js/folderSync.js`：File System Access API 本機資料夾雙向同步、`logs/YYYY-MM.md` 按月歸檔、`inbox/` 解析歸檔與 `CLAUDE.md` / `AI_QUEUE.md` / 交接指令產生器。

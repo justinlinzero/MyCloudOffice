@@ -28,6 +28,9 @@ const CLOUD_SYNC_FILE_ID_PROP = 'CLOUD_SYNC_FILE_ID';
 const CLOUD_SYNC_REV_PROP = 'CLOUD_SYNC_REV';
 const CLOUD_SYNC_UPDATED_PROP = 'CLOUD_SYNC_UPDATED_AT';
 const MAX_CLOUD_STATE_CHARS = 10000000;
+const WORKLOG_FOLDER_NAMES = ['mco', 'MCO', 'Mco'];
+const WORKLOG_FILE_ID_PROP = 'MCO_WORKLOG_FILE_ID';
+const MAX_WORKLOG_CHARS = 120000;
 const HEADERS = ['id', 'receivedAt', 'type', 'priority', 'text', 'imageDataUrl', 'driveFileId'];
 const MAX_CELL_DATAURL_LEN = 44000; // Google Sheets 單格上限 50,000 字元，留安全緩衝
 const MAX_IMAGE_BYTES = 1500000;    // 單張暫存圖片上限約 1.5 MB
@@ -205,6 +208,130 @@ function writeCloudSyncSnapshot(rawState, baseRev) {
   } finally {
     try { lock.releaseLock(); } catch (e) {}
   }
+}
+
+/* ==================== V2.16 Auto-Sync mco/work log ==================== */
+function normalizeWorkLogFileName(name) {
+  return String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\.(txt|md|doc|docx|rtf)$/i, '')
+    .replace(/[_\-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function findWorkLogFile() {
+  const props = PropertiesService.getScriptProperties();
+  const savedId = props.getProperty(WORKLOG_FILE_ID_PROP);
+  if (savedId) {
+    try {
+      const cached = DriveApp.getFileById(String(savedId));
+      if (cached && !cached.isTrashed()) return cached;
+    } catch (err) {
+      // Fall through to folder search
+    }
+  }
+
+  const wantedNames = ['work log', 'worklog', 'daily log', 'dailylog'];
+  for (let i = 0; i < WORKLOG_FOLDER_NAMES.length; i++) {
+    try {
+      const folders = DriveApp.getFoldersByName(WORKLOG_FOLDER_NAMES[i]);
+      while (folders.hasNext()) {
+        const folder = folders.next();
+        if (folder.isTrashed && folder.isTrashed()) continue;
+        const files = folder.getFiles();
+        let fallbackMatch = null;
+        while (files.hasNext()) {
+          const f = files.next();
+          if (f.isTrashed && f.isTrashed()) continue;
+          const norm = normalizeWorkLogFileName(f.getName());
+          if (wantedNames.indexOf(norm) !== -1) {
+            props.setProperty(WORKLOG_FILE_ID_PROP, f.getId());
+            return f;
+          }
+          if (!fallbackMatch && (norm.indexOf('work log') !== -1 || norm.indexOf('worklog') !== -1)) {
+            fallbackMatch = f;
+          }
+        }
+        if (fallbackMatch) {
+          props.setProperty(WORKLOG_FILE_ID_PROP, fallbackMatch.getId());
+          return fallbackMatch;
+        }
+      }
+    } catch (err) {
+      // Ignore folder search errors
+    }
+  }
+
+  const directNames = ['work log', 'work log.txt', 'Work Log', 'work_log.txt', 'work log.md'];
+  for (let j = 0; j < directNames.length; j++) {
+    try {
+      const it = DriveApp.getFilesByName(directNames[j]);
+      while (it.hasNext()) {
+        const f = it.next();
+        if (f && !(f.isTrashed && f.isTrashed())) {
+          props.setProperty(WORKLOG_FILE_ID_PROP, f.getId());
+          return f;
+        }
+      }
+    } catch (err) {
+      // Continue
+    }
+  }
+  return null;
+}
+
+function readWorkLogSnapshot(sinceIso) {
+  let file = null;
+  try {
+    file = findWorkLogFile();
+  } catch (err) {
+    return { ok: false, error: 'worklog_lookup_failed', detail: String(err && err.message || err).slice(0, 160) };
+  }
+  if (!file) {
+    return { ok: true, found: false, changed: false, updatedAt: '', fileName: '', text: '' };
+  }
+
+  let updatedAt = '';
+  try {
+    updatedAt = file.getLastUpdated().toISOString();
+  } catch (err) {
+    updatedAt = new Date().toISOString();
+  }
+  const fileName = file.getName() || 'work log';
+  if (sinceIso && updatedAt && updatedAt <= sinceIso) {
+    return { ok: true, found: true, changed: false, updatedAt: updatedAt, fileName: fileName, text: '' };
+  }
+
+  let text = '';
+  try {
+    const mime = String(file.getMimeType() || '');
+    if (mime === MimeType.GOOGLE_DOCS || mime === 'application/vnd.google-apps.document') {
+      try {
+        text = file.getAs(MimeType.PLAIN_TEXT).getDataAsString('UTF-8');
+      } catch (exportErr) {
+        text = DocumentApp.openById(file.getId()).getBody().getText();
+      }
+    } else {
+      text = file.getBlob().getDataAsString('UTF-8');
+    }
+  } catch (err) {
+    return { ok: false, error: 'worklog_read_failed', detail: String(err && err.message || err).slice(0, 160) };
+  }
+
+  text = String(text || '');
+  if (text.length > MAX_WORKLOG_CHARS) {
+    text = text.slice(text.length - MAX_WORKLOG_CHARS);
+  }
+  return {
+    ok: true,
+    found: true,
+    changed: true,
+    updatedAt: updatedAt,
+    fileName: fileName,
+    text: text
+  };
 }
 
 function getAllowedUserId() {
@@ -810,14 +937,19 @@ function doGet(e) {
       canPush: canPush,
       canPushImage: canPush,
       canCloudSync: true,
+      canWorkLogSync: true,
       cloudRev: Number(props.getProperty(CLOUD_SYNC_REV_PROP) || 0),
       cloudUpdatedAt: String(props.getProperty(CLOUD_SYNC_UPDATED_PROP) || ''),
-      version: '2.8'
+      version: '2.16'
     });
   }
 
   if (action === 'sync_pull') {
     return jsonOutput(Object.assign({ ok: true }, readCloudSyncSnapshot()));
+  }
+
+  if (action === 'pull_worklog') {
+    return jsonOutput(readWorkLogSnapshot(String(params.since || '')));
   }
 
   if (action === 'push') {
