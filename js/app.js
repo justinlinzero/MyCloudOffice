@@ -3,7 +3,7 @@
   const AI = window.MCO.AI;
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
-  const APP_VERSION = 'V2.12';
+  const APP_VERSION = 'V2.13';
   const INBOX_DRAFT_KEY = 'mco_inbox_draft_v1';
   const WORKLOG_EDIT_DRAFT_KEY = 'mco_worklog_edit_draft_v1';
 
@@ -51,6 +51,7 @@
   let isManagingBoardViews = false;
   let tableSortBy = 'default';
   let tableSortDir = 'asc';
+  let pendingAiGuard = null;
 
   const HELP_CONTENT = {
     briefing: {
@@ -88,10 +89,11 @@
     board: {
       title: '人機接力看板',
       items: [
-        '內建 6 大視角：依狀態、輕重緩急（2×2 四象限）、依時間、依專案、依閉環、依對象；只有「依狀態 + 卡片」模式可拖曳改狀態。',
-        '自由新增與刪除視角：點視角列「+」可自建篩選視角（含催辦總表、高優清單、專案總表範本）；點「管理」可刪除或「還原預設」，設定會隨 OneDrive 與跨裝置同步。',
+        '內建 6 大視角：依狀態、輕重緩急（2×2 四象限）、依時間（支援切換 到期 / 更新 / 建立 / 完成）、依專案、依閉環、依對象；只有「依狀態 + 卡片」模式可拖曳改狀態。',
+        '自由新增與刪除視角：點視角列「+」可自建篩選視角（含催辦總表、高優清單、專案總表、本週戰績範本）；點「管理」可刪除或「還原預設」，設定會隨 OneDrive 與跨裝置同步。',
         '右上角可切換「卡片 / 表格」：表格模式在桌機支援欄位排序與行內改狀態，在手機自動排成免橫向捲動的雙層易讀列。',
         '「輕重緩急」視角以高優先為「重要」、3 天內到期 / 逾期 / 久候 3 天以上為「緊急」自動排入四象限；點卡片或表格的「★」即可一鍵切換重要度。',
+        '按「交給 AI」若卡片的目標與摘要全空，會溫和提醒一句可選補充重點或直接送出，避免 AI 資訊不足卻不卡住流程。',
         '「依閉環」自動分成缺結案 / 量化、缺等待追蹤、缺目標 / 排程、閉環齊全 4 欄，點缺漏膠囊直跳該欄位補寫（選填、不阻擋存檔）。',
         '「依對象」依等待對象分組，方便打一通電話一次清完同一位窗口的所有待辦。'
       ]
@@ -1126,11 +1128,67 @@
     return false;
   }
 
-  function sortTasksForTable(list) {
+  function getTaskTimeDate(t, timeField) {
+    if (!t) return '';
+    if (timeField === 'updated') return S.toLocalDateStr(t.updatedAt || t.createdAt);
+    if (timeField === 'created') return S.toLocalDateStr(t.createdAt);
+    if (timeField === 'completed') return S.toLocalDateStr(t.completedAt || (t.status === 'done' ? t.updatedAt : ''));
+    return String(t.dueDate || '');
+  }
+
+  function formatTaskTimeDisplay(t, today, timeField) {
+    if (timeField === 'updated') {
+      const d = getTaskTimeDate(t, 'updated');
+      return '<span class="task-due">' + esc(d ? '更新 ' + d : '未記錄') + '</span>';
+    }
+    if (timeField === 'created') {
+      const d = getTaskTimeDate(t, 'created');
+      return '<span class="task-due">' + esc(d ? '建立 ' + d : '未記錄') + '</span>';
+    }
+    if (timeField === 'completed') {
+      const d = getTaskTimeDate(t, 'completed');
+      return '<span class="task-due">' + esc(d ? '完成 ' + d : '未完成') + '</span>';
+    }
+    if (t.dueDate && t.dueDate < today && t.status !== 'done') {
+      return '<span class="task-due overdue">逾期 ' + esc(t.dueDate) + '</span>';
+    }
+    if (t.status === 'done' && t.completedAt) {
+      return '<span class="task-due">完成 ' + esc(t.completedAt) + '</span>';
+    }
+    return '<span class="task-due">' + esc(t.dueDate || '未定') + '</span>';
+  }
+
+  function renderTimeFieldBar(activeView) {
+    const bar = $('board-time-field-bar');
+    if (!bar) return;
+    if (!activeView || activeView.groupBy !== 'time') {
+      bar.hidden = true;
+      bar.innerHTML = '';
+      return;
+    }
+    const current = activeView.timeField || 'due';
+    const defs = [
+      { key: 'due', label: '到期' },
+      { key: 'updated', label: '更新' },
+      { key: 'created', label: '建立' },
+      { key: 'completed', label: '完成' }
+    ];
+    bar.hidden = false;
+    bar.innerHTML =
+      '<span class="time-field-label">時間基準</span>' +
+      '<div class="view-dim-switch">' +
+        defs.map((d) =>
+          '<button type="button" class="pill ' + (current === d.key ? 'active' : '') + '" data-time-field="' + d.key + '">' + d.label + '</button>'
+        ).join('') +
+      '</div>';
+  }
+
+  function sortTasksForTable(list, activeTimeField) {
     if (tableSortBy === 'default') return list;
     const prioRank = { high: 0, medium: 1, low: 2 };
     const statusOrderMap = { todo: 0, ai_working: 1, review: 2, waiting: 3, done: 4 };
     const mult = tableSortDir === 'desc' ? -1 : 1;
+    const tf = activeTimeField || 'due';
     return list.slice().sort((a, b) => {
       let cmp = 0;
       if (tableSortBy === 'priority') {
@@ -1146,7 +1204,9 @@
         const sb = statusOrderMap[b.status] != null ? statusOrderMap[b.status] : 9;
         cmp = sa - sb;
       } else if (tableSortBy === 'dueDate') {
-        cmp = String(a.dueDate || '9999-99-99').localeCompare(String(b.dueDate || '9999-99-99'));
+        const da = getTaskTimeDate(a, tf) || '9999-99-99';
+        const db = getTaskTimeDate(b, tf) || '9999-99-99';
+        cmp = da.localeCompare(db);
       }
       if (cmp !== 0) return cmp * mult;
       return String(a.dueDate || '9999-99-99').localeCompare(String(b.dueDate || '9999-99-99'));
@@ -1176,20 +1236,40 @@
     }
   }
 
-  function renderBoardTable(board, buckets, today, activeView, hiddenDoneCount) {
+  function renderBoardTable(board, buckets, today, activeView, hiddenDoneCount, activeTimeField, hiddenActiveCount) {
+    const tf = activeTimeField || 'due';
+    const timeHeaderMap = {
+      due: '到期 / 等待',
+      updated: '更新時間',
+      created: '建立時間',
+      completed: '完成時間'
+    };
+    const timeSortLabelMap = {
+      due: '到期',
+      updated: '更新',
+      created: '建立',
+      completed: '完成'
+    };
+    const buildBottomNote = () => {
+      if (activeView.groupBy === 'matrix' && hiddenDoneCount > 0) {
+        return '<div class="matrix-done-note">已完成任務 ' + hiddenDoneCount + ' 筆已自動隱藏（可切到「依狀態」檢視）</div>';
+      }
+      if (activeView.groupBy === 'time' && tf === 'completed' && hiddenActiveCount > 0) {
+        return '<div class="matrix-done-note">另有 ' + hiddenActiveCount + ' 筆未完成任務（可切回「到期」或「依狀態」檢視）</div>';
+      }
+      return '';
+    };
+
     const totalCount = buckets.reduce((acc, b) => acc + b.tasks.length, 0);
     if (totalCount === 0) {
-      const doneNote = activeView.groupBy === 'matrix' && hiddenDoneCount > 0
-        ? '<div class="matrix-done-note">已完成任務 ' + hiddenDoneCount + ' 筆已自動隱藏（可切到「依狀態」檢視）</div>'
-        : '';
-      board.innerHTML = '<div class="empty-state">目前沒有符合篩選條件的任務。</div>' + doneNote;
+      board.innerHTML = '<div class="empty-state">目前沒有符合篩選條件的任務。</div>' + buildBottomNote();
       return;
     }
 
     const mobileSortDefs = [
       { key: 'default', label: '預設' },
       { key: 'priority', label: '重要' },
-      { key: 'dueDate', label: '到期' },
+      { key: 'dueDate', label: timeSortLabelMap[tf] || '到期' },
       { key: 'status', label: '狀態' }
     ];
     const mobileSortBar =
@@ -1213,7 +1293,7 @@
       : buckets.filter((b) => b.tasks.length > 0);
 
     const groupsHtml = visibleBuckets.map((b) => {
-      const rows = sortTasksForTable(b.tasks).map((t) => {
+      const rows = sortTasksForTable(b.tasks, tf).map((t) => {
         const isHigh = t.priority === 'high';
         const isRunningAI = processingTaskIds.has(t.id);
         const isQueuedClaude = t.status === 'ai_working' && !isRunningAI;
@@ -1222,12 +1302,7 @@
           ? (agingDays >= 7 ? 'aging-stale' : (agingDays >= 3 ? 'aging-warn' : ''))
           : '';
 
-        let dueHtml = '<span class="task-due">' + esc(t.dueDate || '未定') + '</span>';
-        if (t.dueDate && t.dueDate < today && t.status !== 'done') {
-          dueHtml = '<span class="task-due overdue">逾期 ' + esc(t.dueDate) + '</span>';
-        } else if (t.status === 'done' && t.completedAt) {
-          dueHtml = '<span class="task-due">完成 ' + esc(t.completedAt) + '</span>';
-        }
+        const dueHtml = formatTaskTimeDisplay(t, today, tf);
 
         let waitHtml = '';
         if (t.status === 'waiting') {
@@ -1315,7 +1390,7 @@
               '<th>' + sortHeader('title', '任務') + '</th>' +
               '<th>' + sortHeader('project', '專案') + '</th>' +
               '<th>' + sortHeader('status', '狀態') + '</th>' +
-              '<th>' + sortHeader('dueDate', '到期 / 等待') + '</th>' +
+              '<th>' + sortHeader('dueDate', timeHeaderMap[tf] || '到期 / 等待') + '</th>' +
               '<th>對象 / 操作</th>' +
             '</tr></thead>' +
             '<tbody>' + rows + '</tbody>' +
@@ -1324,11 +1399,7 @@
       );
     }).join('');
 
-    const doneNote = activeView.groupBy === 'matrix' && hiddenDoneCount > 0
-      ? '<div class="matrix-done-note">已完成任務 ' + hiddenDoneCount + ' 筆已自動隱藏（可切到「依狀態」檢視）</div>'
-      : '';
-
-    board.innerHTML = mobileSortBar + groupsHtml + doneNote;
+    board.innerHTML = mobileSortBar + groupsHtml + buildBottomNote();
   }
 
   function renderBoard() {
@@ -1353,6 +1424,7 @@
     }
 
     renderBoardViewsBar(views, activeView.id);
+    renderTimeFieldBar(activeView);
 
     document.querySelectorAll('#board-layout-switch .pill').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.boardLayout === activeView.layout);
@@ -1375,12 +1447,14 @@
     }
 
     const filtered = applyViewFilters(getFilteredTasks(), activeView);
+    const activeTimeField = boardViewBy === 'time' ? (activeView.timeField || 'due') : 'due';
     const today = S.todayStr();
     const weekEnd = S.offsetDate(7);
     const urgentCutoff = S.offsetDate(3);
     const statusRank = { review: 0, waiting: 1, ai_working: 2, todo: 3, done: 4 };
     let buckets = [];
     let hiddenDoneCount = 0;
+    let hiddenActiveCount = 0;
 
     if (boardViewBy === 'status') {
       buckets = S.STATUS_ORDER.map((statusId) => {
@@ -1476,57 +1550,218 @@
         }
       ];
     } else if (boardViewBy === 'time') {
-      const doneTasks = filtered.filter((t) => t.status === 'done')
-        .sort((a, b) => String(b.completedAt || '').localeCompare(String(a.completedAt || '')));
-      const activeTasks = filtered.filter((t) => t.status !== 'done');
-      const byDueAsc = (a, b) => String(a.dueDate || '9999-99-99').localeCompare(String(b.dueDate || '9999-99-99'));
-      buckets = [
-        {
-          id: 'overdue',
-          label: '已逾期',
-          dotClass: 'overdue',
-          tasks: activeTasks.filter((t) => t.dueDate && t.dueDate < today).sort(byDueAsc),
-          droppable: false,
-          showStatusBadge: true,
-          hideProjectBadge: false
-        },
-        {
-          id: 'today',
-          label: '今天到期',
-          dotClass: 'review',
-          tasks: activeTasks.filter((t) => t.dueDate === today).sort(byDueAsc),
-          droppable: false,
-          showStatusBadge: true,
-          hideProjectBadge: false
-        },
-        {
-          id: 'week',
-          label: '本週內',
-          dotClass: 'week',
-          tasks: activeTasks.filter((t) => t.dueDate && t.dueDate > today && t.dueDate <= weekEnd).sort(byDueAsc),
-          droppable: false,
-          showStatusBadge: true,
-          hideProjectBadge: false
-        },
-        {
-          id: 'later',
-          label: '較遠 / 未定',
-          dotClass: 'todo',
-          tasks: activeTasks.filter((t) => !t.dueDate || t.dueDate > weekEnd).sort(byDueAsc),
-          droppable: false,
-          showStatusBadge: true,
-          hideProjectBadge: false
-        },
-        {
-          id: 'done',
-          label: '已完成',
-          dotClass: 'done',
-          tasks: doneTasks,
-          droppable: false,
-          showStatusBadge: false,
-          hideProjectBadge: false
-        }
-      ];
+      const days3Ago = S.offsetDate(-2);
+      const days7Ago = S.offsetDate(-6);
+      const monthStart = today.slice(0, 7) + '-01';
+
+      if (activeTimeField === 'updated') {
+        const byUpdDesc = (a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || ''));
+        const byStale = (a, b) => {
+          const aDone = a.status === 'done' ? 1 : 0;
+          const bDone = b.status === 'done' ? 1 : 0;
+          if (aDone !== bDone) return aDone - bDone;
+          return String(a.updatedAt || a.createdAt || '').localeCompare(String(b.updatedAt || b.createdAt || ''));
+        };
+        buckets = [
+          {
+            id: 'upd_today',
+            label: '今天更新',
+            dotClass: 'done',
+            tasks: filtered.filter((t) => getTaskTimeDate(t, 'updated') === today).sort(byUpdDesc),
+            droppable: false,
+            showStatusBadge: true,
+            hideProjectBadge: false
+          },
+          {
+            id: 'upd_3d',
+            label: '近 3 天',
+            dotClass: 'week',
+            tasks: filtered.filter((t) => {
+              const d = getTaskTimeDate(t, 'updated');
+              return d && d >= days3Ago && d < today;
+            }).sort(byUpdDesc),
+            droppable: false,
+            showStatusBadge: true,
+            hideProjectBadge: false
+          },
+          {
+            id: 'upd_7d',
+            label: '本週內',
+            dotClass: 'review',
+            tasks: filtered.filter((t) => {
+              const d = getTaskTimeDate(t, 'updated');
+              return d && d >= days7Ago && d < days3Ago;
+            }).sort(byUpdDesc),
+            droppable: false,
+            showStatusBadge: true,
+            hideProjectBadge: false
+          },
+          {
+            id: 'upd_stale',
+            label: '超過 7 天未動',
+            dotClass: 'overdue',
+            tasks: filtered.filter((t) => {
+              const d = getTaskTimeDate(t, 'updated');
+              return !d || d < days7Ago;
+            }).sort(byStale),
+            droppable: false,
+            showStatusBadge: true,
+            hideProjectBadge: false
+          }
+        ];
+      } else if (activeTimeField === 'created') {
+        const byCrtDesc = (a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+        buckets = [
+          {
+            id: 'crt_today',
+            label: '今天建立',
+            dotClass: 'done',
+            tasks: filtered.filter((t) => getTaskTimeDate(t, 'created') === today).sort(byCrtDesc),
+            droppable: false,
+            showStatusBadge: true,
+            hideProjectBadge: false
+          },
+          {
+            id: 'crt_week',
+            label: '近 7 天',
+            dotClass: 'week',
+            tasks: filtered.filter((t) => {
+              const d = getTaskTimeDate(t, 'created');
+              return d && d >= days7Ago && d < today;
+            }).sort(byCrtDesc),
+            droppable: false,
+            showStatusBadge: true,
+            hideProjectBadge: false
+          },
+          {
+            id: 'crt_month',
+            label: '本月新增',
+            dotClass: 'project',
+            tasks: filtered.filter((t) => {
+              const d = getTaskTimeDate(t, 'created');
+              return d && d >= monthStart && d < days7Ago;
+            }).sort(byCrtDesc),
+            droppable: false,
+            showStatusBadge: true,
+            hideProjectBadge: false
+          },
+          {
+            id: 'crt_older',
+            label: '較早建立',
+            dotClass: 'todo',
+            tasks: filtered.filter((t) => {
+              const d = getTaskTimeDate(t, 'created');
+              return !d || d < Math.min(monthStart, days7Ago);
+            }).sort(byCrtDesc),
+            droppable: false,
+            showStatusBadge: true,
+            hideProjectBadge: false
+          }
+        ];
+      } else if (activeTimeField === 'completed') {
+        const doneTasks = filtered.filter((t) => t.status === 'done');
+        hiddenActiveCount = filtered.length - doneTasks.length;
+        const byCmpDesc = (a, b) => getTaskTimeDate(b, 'completed').localeCompare(getTaskTimeDate(a, 'completed'));
+        buckets = [
+          {
+            id: 'cmp_today',
+            label: '今天完成',
+            dotClass: 'done',
+            tasks: doneTasks.filter((t) => getTaskTimeDate(t, 'completed') === today).sort(byCmpDesc),
+            droppable: false,
+            showStatusBadge: false,
+            hideProjectBadge: false
+          },
+          {
+            id: 'cmp_week',
+            label: '近 7 天完成',
+            dotClass: 'week',
+            tasks: doneTasks.filter((t) => {
+              const d = getTaskTimeDate(t, 'completed');
+              return d && d >= days7Ago && d < today;
+            }).sort(byCmpDesc),
+            droppable: false,
+            showStatusBadge: false,
+            hideProjectBadge: false
+          },
+          {
+            id: 'cmp_month',
+            label: '本月完成',
+            dotClass: 'project',
+            tasks: doneTasks.filter((t) => {
+              const d = getTaskTimeDate(t, 'completed');
+              return d && d >= monthStart && d < days7Ago;
+            }).sort(byCmpDesc),
+            droppable: false,
+            showStatusBadge: false,
+            hideProjectBadge: false
+          },
+          {
+            id: 'cmp_older',
+            label: '更早完成',
+            dotClass: 'todo',
+            tasks: doneTasks.filter((t) => {
+              const d = getTaskTimeDate(t, 'completed');
+              return !d || d < Math.min(monthStart, days7Ago);
+            }).sort(byCmpDesc),
+            droppable: false,
+            showStatusBadge: false,
+            hideProjectBadge: false
+          }
+        ];
+      } else {
+        const doneTasks = filtered.filter((t) => t.status === 'done')
+          .sort((a, b) => String(b.completedAt || '').localeCompare(String(a.completedAt || '')));
+        const activeTasks = filtered.filter((t) => t.status !== 'done');
+        const byDueAsc = (a, b) => String(a.dueDate || '9999-99-99').localeCompare(String(b.dueDate || '9999-99-99'));
+        buckets = [
+          {
+            id: 'overdue',
+            label: '已逾期',
+            dotClass: 'overdue',
+            tasks: activeTasks.filter((t) => t.dueDate && t.dueDate < today).sort(byDueAsc),
+            droppable: false,
+            showStatusBadge: true,
+            hideProjectBadge: false
+          },
+          {
+            id: 'today',
+            label: '今天到期',
+            dotClass: 'review',
+            tasks: activeTasks.filter((t) => t.dueDate === today).sort(byDueAsc),
+            droppable: false,
+            showStatusBadge: true,
+            hideProjectBadge: false
+          },
+          {
+            id: 'week',
+            label: '本週內',
+            dotClass: 'week',
+            tasks: activeTasks.filter((t) => t.dueDate && t.dueDate > today && t.dueDate <= weekEnd).sort(byDueAsc),
+            droppable: false,
+            showStatusBadge: true,
+            hideProjectBadge: false
+          },
+          {
+            id: 'later',
+            label: '較遠 / 未定',
+            dotClass: 'todo',
+            tasks: activeTasks.filter((t) => !t.dueDate || t.dueDate > weekEnd).sort(byDueAsc),
+            droppable: false,
+            showStatusBadge: true,
+            hideProjectBadge: false
+          },
+          {
+            id: 'done',
+            label: '已完成',
+            dotClass: 'done',
+            tasks: doneTasks,
+            droppable: false,
+            showStatusBadge: false,
+            hideProjectBadge: false
+          }
+        ];
+      }
     } else if (boardViewBy === 'closure') {
       const hintOf = (t) => typeof S.getTaskClosureHints === 'function'
         ? S.getTaskClosureHints(t)
@@ -1739,13 +1974,14 @@
 
     const board = $('kanban-board');
     if (!board) return;
+    const isFourCol = boardViewBy === 'closure' || (boardViewBy === 'time' && activeTimeField !== 'due');
     board.classList.toggle('board-layout-table', isTable);
     board.classList.toggle('board-dim-project', !isTable && (boardViewBy === 'project' || boardViewBy === 'person' || boardViewBy === 'none'));
-    board.classList.toggle('board-dim-closure', !isTable && boardViewBy === 'closure');
+    board.classList.toggle('board-dim-closure', !isTable && isFourCol);
     board.classList.toggle('board-dim-matrix', !isTable && boardViewBy === 'matrix');
 
     if (isTable) {
-      renderBoardTable(board, buckets, today, activeView, hiddenDoneCount);
+      renderBoardTable(board, buckets, today, activeView, hiddenDoneCount, activeTimeField, hiddenActiveCount);
       return;
     }
 
@@ -1754,9 +1990,12 @@
       return;
     }
 
-    const doneNote = boardViewBy === 'matrix' && hiddenDoneCount > 0
-      ? '<div class="matrix-done-note">已完成任務 ' + hiddenDoneCount + ' 筆已自動隱藏（可切到「依狀態」檢視）</div>'
-      : '';
+    let doneNote = '';
+    if (boardViewBy === 'matrix' && hiddenDoneCount > 0) {
+      doneNote = '<div class="matrix-done-note">已完成任務 ' + hiddenDoneCount + ' 筆已自動隱藏（可切到「依狀態」檢視）</div>';
+    } else if (boardViewBy === 'time' && activeTimeField === 'completed' && hiddenActiveCount > 0) {
+      doneNote = '<div class="matrix-done-note">另有 ' + hiddenActiveCount + ' 筆未完成任務（可切回「到期」或「依狀態」檢視）</div>';
+    }
 
     board.innerHTML = buckets.map((b) => {
       const emptyLabel = b.droppable ? '拖曳任務至此' : '目前無項目';
@@ -1767,7 +2006,8 @@
             showStatusBadge: b.showStatusBadge,
             hideProjectBadge: b.hideProjectBadge,
             showAllClosureChips: Boolean(b.showAllClosureChips),
-            showStarToggle: Boolean(b.showStarToggle)
+            showStarToggle: Boolean(b.showStarToggle),
+            timeField: activeTimeField
           })).join('');
 
       return (
@@ -1852,12 +2092,7 @@
       prioBadge = '<span class="tag tag-rose">高優先</span>';
     }
 
-    let dueHtml = '<span class="task-due">' + esc(t.dueDate || '未定') + '</span>';
-    if (t.dueDate && t.dueDate < today && t.status !== 'done') {
-      dueHtml = '<span class="task-due overdue">逾期 ' + esc(t.dueDate) + '</span>';
-    } else if (t.status === 'done' && t.completedAt) {
-      dueHtml = '<span class="task-due">完成 ' + esc(t.completedAt) + '</span>';
-    }
+    const dueHtml = formatTaskTimeDisplay(t, today, options.timeField || 'due');
 
     let relayBtn = '';
     if (t.status === 'todo') {
@@ -1968,10 +2203,42 @@
   }
 
   /* ==================== AI State-Driven Task Transitions ==================== */
+  function needsAiDispatchGuard(task) {
+    return Boolean(task && !String(task.goal || '').trim() && !String(task.summary || '').trim());
+  }
+
+  function openAiGuardModal(task, keepModalOpen) {
+    pendingAiGuard = { taskId: task.id, keepModalOpen: Boolean(keepModalOpen) };
+    const descEl = $('ai-guard-desc');
+    if (descEl) {
+      descEl.textContent = '「' + (task.title || '未命名任務') + '」尚未填寫目標或進度摘要，補一句交辦重點會讓 AI 更準確；也可以直接送出。';
+    }
+    const noteEl = $('ai-guard-note');
+    if (noteEl) noteEl.value = '';
+    openOverlay('ai-guard-modal');
+    setTimeout(() => {
+      if (noteEl) noteEl.focus();
+    }, 60);
+  }
+
   function moveTaskStatus(taskId, newStatus) {
     const task = state.tasks.find((t) => t.id === taskId);
     if (!task) return;
     if (task.status === newStatus && newStatus !== 'ai_working') return;
+
+    if (newStatus === 'ai_working') {
+      if (needsAiDispatchGuard(task)) {
+        renderBoard();
+        openAiGuardModal(task, false);
+        return;
+      }
+      task.status = 'ai_working';
+      task.updatedAt = new Date().toISOString();
+      persist();
+      renderBoard();
+      triggerAIForTask(task.id, false, { skipGuard: true });
+      return;
+    }
 
     const prevStatus = task.status;
     task.status = newStatus;
@@ -1989,13 +2256,6 @@
       return;
     }
 
-    if (newStatus === 'ai_working') {
-      persist();
-      renderBoard();
-      triggerAIForTask(task.id);
-      return;
-    }
-
     if (prevStatus === 'done' && newStatus !== 'done') {
       task.completedAt = '';
     }
@@ -2005,9 +2265,21 @@
     showToast('已移至「' + S.STATUS_META[newStatus].label + '」');
   }
 
-  async function triggerAIForTask(taskId, keepModalOpen) {
+  async function triggerAIForTask(taskId, keepModalOpen, opts) {
     const task = state.tasks.find((t) => t.id === taskId);
     if (!task) return;
+
+    if (keepModalOpen && !$('task-modal').hidden && $('task-id').value === task.id) {
+      const liveGoal = $('task-goal') ? $('task-goal').value.trim() : '';
+      const liveSummary = $('task-summary') ? $('task-summary').value.trim() : '';
+      if (liveGoal && !task.goal) task.goal = liveGoal;
+      if (liveSummary && !task.summary) task.summary = liveSummary;
+    }
+
+    if (!(opts && opts.skipGuard) && needsAiDispatchGuard(task)) {
+      openAiGuardModal(task, Boolean(keepModalOpen));
+      return;
+    }
 
     if (isClaudeMode()) {
       task.status = 'ai_working';
@@ -2045,6 +2317,8 @@
     }
 
     if (!keepModalOpen) {
+      task.status = 'ai_working';
+    } else if (task.status !== 'ai_working') {
       task.status = 'ai_working';
     }
     processingTaskIds.add(task.id);
@@ -2651,7 +2925,7 @@
         '</div>' +
         '<div class="sop-step">' +
           '<h3>步驟 2：切換視角與人機看板</h3>' +
-          '<p>可切換「依狀態 / 輕重緩急 / 依時間 / 依專案 / 依閉環 / 依對象」與右上角「卡片 / 表格」。點「+」自由新增篩選視角、點「管理」刪除或還原預設；在四象限或表格點「★」可一鍵切換重要度。把任務移到「交給 AI」即自動備妥草稿或寫入 AI_QUEUE.md。</p>' +
+          '<p>可切換「依狀態 / 輕重緩急 / 依時間（到期、更新、建立、完成）/ 依專案 / 依閉環 / 依對象」與右上角「卡片 / 表格」。點「+」自由新增篩選視角、點「管理」刪除或還原預設；在四象限或表格點「★」可一鍵切換重要度。按「交給 AI」若目標與摘要全空會溫和提醒，可補一句或直接送出。</p>' +
         '</div>' +
         '<div class="sop-step">' +
           '<h3>步驟 3：下班一鍵出日報／週報</h3>' +
@@ -3061,6 +3335,21 @@
         return;
       }
 
+      const timeFieldBtn = e.target.closest('[data-time-field]');
+      if (timeFieldBtn) {
+        const nextField = timeFieldBtn.dataset.timeField || 'due';
+        const views = typeof S.getBoardViews === 'function' ? S.getBoardViews(state) : [];
+        const target = views.find((v) => v.id === activeBoardViewId);
+        if (target && target.timeField !== nextField) {
+          target.timeField = nextField;
+          state.boardViews = views;
+          state.boardViewsUpdatedAt = new Date().toISOString();
+          persist();
+        }
+        renderBoard();
+        return;
+      }
+
       const openAddViewBtn = e.target.closest('[data-open-add-view]');
       if (openAddViewBtn) {
         const projSel = $('view-filter-project');
@@ -3073,6 +3362,8 @@
         if ($('view-name')) $('view-name').value = '';
         if ($('view-group-by')) $('view-group-by').value = 'status';
         if ($('view-layout')) $('view-layout').value = 'table';
+        if ($('view-time-field')) $('view-time-field').value = 'due';
+        if ($('view-time-field-wrap')) $('view-time-field-wrap').hidden = true;
         if ($('view-filter-status')) $('view-filter-status').value = 'all';
         if ($('view-filter-priority')) $('view-filter-priority').value = 'all';
         openOverlay('view-modal');
@@ -3089,20 +3380,33 @@
           if ($('view-name')) $('view-name').value = '催辦總表';
           if ($('view-group-by')) $('view-group-by').value = 'person';
           if ($('view-layout')) $('view-layout').value = 'table';
+          if ($('view-time-field')) $('view-time-field').value = 'due';
           if ($('view-filter-status')) $('view-filter-status').value = 'waiting';
           if ($('view-filter-priority')) $('view-filter-priority').value = 'all';
         } else if (pKey === 'high') {
           if ($('view-name')) $('view-name').value = '高優清單';
           if ($('view-group-by')) $('view-group-by').value = 'matrix';
           if ($('view-layout')) $('view-layout').value = 'card';
+          if ($('view-time-field')) $('view-time-field').value = 'due';
           if ($('view-filter-status')) $('view-filter-status').value = 'active';
           if ($('view-filter-priority')) $('view-filter-priority').value = 'high';
         } else if (pKey === 'flat') {
           if ($('view-name')) $('view-name').value = '專案總表';
           if ($('view-group-by')) $('view-group-by').value = 'none';
           if ($('view-layout')) $('view-layout').value = 'table';
+          if ($('view-time-field')) $('view-time-field').value = 'due';
           if ($('view-filter-status')) $('view-filter-status').value = 'active';
           if ($('view-filter-priority')) $('view-filter-priority').value = 'all';
+        } else if (pKey === 'wins') {
+          if ($('view-name')) $('view-name').value = '本週戰績';
+          if ($('view-group-by')) $('view-group-by').value = 'time';
+          if ($('view-layout')) $('view-layout').value = 'table';
+          if ($('view-time-field')) $('view-time-field').value = 'completed';
+          if ($('view-filter-status')) $('view-filter-status').value = 'done';
+          if ($('view-filter-priority')) $('view-filter-priority').value = 'all';
+        }
+        if ($('view-time-field-wrap') && $('view-group-by')) {
+          $('view-time-field-wrap').hidden = $('view-group-by').value !== 'time';
         }
         return;
       }
@@ -3626,6 +3930,7 @@
         name,
         groupBy: ($('view-group-by') && $('view-group-by').value) || 'status',
         layout: ($('view-layout') && $('view-layout').value) || 'table',
+        timeField: ($('view-time-field') && $('view-time-field').value) || 'due',
         filters: {
           project: ($('view-filter-project') && $('view-filter-project').value) || 'all',
           status: ($('view-filter-status') && $('view-filter-status').value) || 'all',
@@ -3652,6 +3957,46 @@
         if (e.key === 'Enter') {
           e.preventDefault();
           saveNewBoardView();
+        }
+      });
+    }
+    const viewGroupByEl = $('view-group-by');
+    if (viewGroupByEl) {
+      viewGroupByEl.addEventListener('change', () => {
+        if ($('view-time-field-wrap')) {
+          $('view-time-field-wrap').hidden = viewGroupByEl.value !== 'time';
+        }
+      });
+    }
+    const aiGuardSendNowBtn = $('ai-guard-send-now-btn');
+    if (aiGuardSendNowBtn) {
+      aiGuardSendNowBtn.addEventListener('click', () => {
+        const info = pendingAiGuard;
+        pendingAiGuard = null;
+        closeOverlay('ai-guard-modal');
+        if (info && info.taskId) {
+          triggerAIForTask(info.taskId, info.keepModalOpen, { skipGuard: true });
+        }
+      });
+    }
+    const aiGuardSaveSendBtn = $('ai-guard-save-send-btn');
+    if (aiGuardSaveSendBtn) {
+      aiGuardSaveSendBtn.addEventListener('click', () => {
+        const info = pendingAiGuard;
+        pendingAiGuard = null;
+        const note = $('ai-guard-note') ? $('ai-guard-note').value.trim() : '';
+        if (info && info.taskId && note) {
+          const t = state.tasks.find((x) => x.id === info.taskId);
+          if (t) {
+            t.goal = note;
+            t.updatedAt = new Date().toISOString();
+            if (info.keepModalOpen && $('task-goal')) $('task-goal').value = note;
+            persist();
+          }
+        }
+        closeOverlay('ai-guard-modal');
+        if (info && info.taskId) {
+          triggerAIForTask(info.taskId, info.keepModalOpen, { skipGuard: true });
         }
       });
     }

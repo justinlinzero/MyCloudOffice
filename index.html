@@ -18,7 +18,7 @@
       }
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="./styles.css?v=2.12">
+  <link rel="stylesheet" href="./styles.css?v=2.13">
 </head>
 <body>
   <header class="app-header">
@@ -214,6 +214,8 @@
       <div class="board-views-bar" aria-label="看板視角列">
         <div class="board-views-scroll" id="board-dim-switch" role="group" aria-label="看板檢視視角"></div>
       </div>
+
+      <div class="time-field-bar" id="board-time-field-bar" hidden role="group" aria-label="時間基準"></div>
 
       <div class="project-filter-row" id="board-project-filters" role="group" aria-label="專案篩選"></div>
 
@@ -529,7 +531,7 @@
               <h2 class="section-title">資料備份</h2>
             </div>
             <div class="btn-row-compact">
-              <span class="status-tag" id="app-version-tag">V2.12</span>
+              <span class="status-tag" id="app-version-tag">V2.13</span>
               <span class="status-tag" id="storage-usage-tag">容量計算中</span>
             </div>
           </div>
@@ -821,6 +823,7 @@
           <button type="button" class="chip-btn" data-view-preset="followup">催辦總表</button>
           <button type="button" class="chip-btn" data-view-preset="high">高優清單</button>
           <button type="button" class="chip-btn" data-view-preset="flat">專案總表</button>
+          <button type="button" class="chip-btn" data-view-preset="wins">本週戰績</button>
         </div>
         <div class="form-stack">
           <label class="field">
@@ -848,6 +851,15 @@
               </select>
             </label>
           </div>
+          <label class="field" id="view-time-field-wrap" hidden>
+            <span class="field-label">時間基準</span>
+            <select id="view-time-field" class="select-input">
+              <option value="due">到期日</option>
+              <option value="updated">更新時間</option>
+              <option value="created">建立時間</option>
+              <option value="completed">完成時間</option>
+            </select>
+          </label>
           <label class="field">
             <span class="field-label">專案篩選</span>
             <select id="view-filter-project" class="select-input">
@@ -887,6 +899,32 @@
         <div class="modal-foot-right">
           <button type="button" class="btn btn-ghost" data-close-modal="view-modal">取消</button>
           <button type="button" class="btn btn-primary" id="view-save-btn">建立視角</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 彈窗：派工前溫和提醒 -->
+  <div class="modal-backdrop" id="ai-guard-modal" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="ai-guard-modal-title">
+      <div class="modal-head">
+        <h2 class="modal-title" id="ai-guard-modal-title">派工前提醒</h2>
+        <button type="button" class="icon-close-btn" data-close-modal="ai-guard-modal" aria-label="關閉">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-lead" id="ai-guard-desc"></p>
+        <label class="field">
+          <span class="field-label">補充一句交辦重點（選填）</span>
+          <textarea id="ai-guard-note" class="text-area-sm" rows="3" placeholder="例如：只要列給內部 IT 確認、不提報價金額（留空可直接送出）..."></textarea>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <div class="modal-foot-left">
+          <button type="button" class="btn btn-ghost" data-close-modal="ai-guard-modal">取消</button>
+        </div>
+        <div class="modal-foot-right">
+          <button type="button" class="btn btn-secondary" id="ai-guard-send-now-btn">直接送出</button>
+          <button type="button" class="btn btn-primary" id="ai-guard-save-send-btn">補上並送出</button>
         </div>
       </div>
     </div>
@@ -966,10 +1004,10 @@
   <!-- 通知吐司 -->
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
-  <script defer src="./js/storage.js?v=2.12"></script>
-  <script defer src="./js/ai.js?v=2.12"></script>
-  <script defer src="./js/folderSync.js?v=2.12"></script>
-  <script defer src="./js/lineSync.js?v=2.12"></script>
-  <script defer src="./js/app.js?v=2.12"></script>
+  <script defer src="./js/storage.js?v=2.13"></script>
+  <script defer src="./js/ai.js?v=2.13"></script>
+  <script defer src="./js/folderSync.js?v=2.13"></script>
+  <script defer src="./js/lineSync.js?v=2.13"></script>
+  <script defer src="./js/app.js?v=2.13"></script>
 </body>
 </html>

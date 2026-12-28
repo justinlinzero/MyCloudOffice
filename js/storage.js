@@ -22,15 +22,16 @@
   const DEFAULT_LOG_TAGS = ['異常', '決策', '成果', '待確認'];
 
   const DEFAULT_BOARD_VIEWS = [
-    { id: 'v_status', name: '依狀態', groupBy: 'status', layout: 'card', filters: { project: 'all', priority: 'all', status: 'all' } },
-    { id: 'v_matrix', name: '輕重緩急', groupBy: 'matrix', layout: 'card', filters: { project: 'all', priority: 'all', status: 'all' } },
-    { id: 'v_time', name: '依時間', groupBy: 'time', layout: 'card', filters: { project: 'all', priority: 'all', status: 'all' } },
-    { id: 'v_project', name: '依專案', groupBy: 'project', layout: 'card', filters: { project: 'all', priority: 'all', status: 'all' } },
-    { id: 'v_closure', name: '依閉環', groupBy: 'closure', layout: 'card', filters: { project: 'all', priority: 'all', status: 'all' } },
-    { id: 'v_person', name: '依對象', groupBy: 'person', layout: 'card', filters: { project: 'all', priority: 'all', status: 'all' } }
+    { id: 'v_status', name: '依狀態', groupBy: 'status', layout: 'card', timeField: 'due', filters: { project: 'all', priority: 'all', status: 'all' } },
+    { id: 'v_matrix', name: '輕重緩急', groupBy: 'matrix', layout: 'card', timeField: 'due', filters: { project: 'all', priority: 'all', status: 'all' } },
+    { id: 'v_time', name: '依時間', groupBy: 'time', layout: 'card', timeField: 'due', filters: { project: 'all', priority: 'all', status: 'all' } },
+    { id: 'v_project', name: '依專案', groupBy: 'project', layout: 'card', timeField: 'due', filters: { project: 'all', priority: 'all', status: 'all' } },
+    { id: 'v_closure', name: '依閉環', groupBy: 'closure', layout: 'card', timeField: 'due', filters: { project: 'all', priority: 'all', status: 'all' } },
+    { id: 'v_person', name: '依對象', groupBy: 'person', layout: 'card', timeField: 'due', filters: { project: 'all', priority: 'all', status: 'all' } }
   ];
 
   const VALID_VIEW_GROUPS = ['status', 'matrix', 'time', 'project', 'closure', 'person', 'none'];
+  const VALID_VIEW_TIME_FIELDS = ['due', 'updated', 'created', 'completed'];
   const VALID_VIEW_PRIORITIES = ['all', 'high', 'medium_low'];
   const VALID_VIEW_STATUSES = ['all', 'active', 'todo', 'ai_working', 'review', 'waiting', 'stale', 'incomplete', 'done'];
 
@@ -40,6 +41,7 @@
       name: v.name,
       groupBy: v.groupBy,
       layout: v.layout,
+      timeField: v.timeField || 'due',
       filters: Object.assign({}, v.filters)
     }));
   }
@@ -58,6 +60,7 @@
       seen.add(id);
       const groupBy = VALID_VIEW_GROUPS.includes(raw.groupBy) ? raw.groupBy : 'status';
       const layout = raw.layout === 'table' ? 'table' : 'card';
+      const timeField = VALID_VIEW_TIME_FIELDS.includes(raw.timeField) ? raw.timeField : 'due';
       const rf = (raw.filters && typeof raw.filters === 'object') ? raw.filters : {};
       const project = String(rf.project || 'all').trim() || 'all';
       const priority = VALID_VIEW_PRIORITIES.includes(rf.priority) ? rf.priority : 'all';
@@ -67,6 +70,7 @@
         name,
         groupBy,
         layout,
+        timeField,
         filters: { project, priority, status }
       });
     });
@@ -86,6 +90,15 @@
 
   function toDateStr(date) {
     return date.getFullYear() + '-' + pad2(date.getMonth() + 1) + '-' + pad2(date.getDate());
+  }
+
+  function toLocalDateStr(val) {
+    if (!val) return '';
+    const s = String(val).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    const d = new Date(s);
+    if (isNaN(d.getTime())) return s.slice(0, 10);
+    return toDateStr(d);
   }
 
   function offsetDate(days) {
@@ -1307,6 +1320,7 @@
     DEFAULT_LOG_TAGS,
     DEFAULT_BOARD_VIEWS,
     todayStr,
+    toLocalDateStr,
     nowTimeStr,
     offsetDate,
     daysSince,
