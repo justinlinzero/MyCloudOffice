@@ -3,7 +3,7 @@
   const AI = window.MCO.AI;
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
-  const APP_VERSION = 'V2.15';
+  const APP_VERSION = 'V2.15.1';
   const INBOX_DRAFT_KEY = 'mco_inbox_draft_v1';
   const WORKLOG_EDIT_DRAFT_KEY = 'mco_worklog_edit_draft_v1';
 

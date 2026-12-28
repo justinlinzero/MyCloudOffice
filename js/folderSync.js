@@ -9,7 +9,7 @@
   const BOARD_FILE = 'BOARD.md';
   const QUEUE_FILE = 'AI_QUEUE.md';
   const CLAUDE_FILE = 'CLAUDE.md';
-  const CLAUDE_SPEC_MARKER = '<!-- mco-claude-spec: v2.15 -->';
+  const CLAUDE_SPEC_MARKER = '<!-- mco-claude-spec: v2.15.1 -->';
   const LOGS_DIR = 'logs';
   const INBOX_DIR = 'inbox';
   const PROCESSED_DIR = 'processed';
@@ -40,28 +40,29 @@
   }
 
   function getClaudePrompt() {
-    return '請閱讀本資料夾的 CLAUDE.md（V2.15 雙向同步），優先看 BOARD.md 與 state.json 掌握最新現況；處理 inbox/ 的新訊息與 AI_QUEUE.md 的交辦任務，需要查歷史或寫日報/考核回顧時再翻 logs/YYYY-MM.md。完成後務必更新 state.json（含該筆與頂層 updatedAt）並同步 BOARD.md / logs/YYYY-MM.md，保留既有 deletedIds、customTags 與 boardViews。';
+    return '請閱讀本資料夾的 CLAUDE.md（V2.15.1 雙向同步），優先看 BOARD.md、state.json 與工作專用 Google 雲端硬碟的 mco/work log（最新日期段落）；把尚未收錄的日誌原稿去重補入 state.json（workLogs 與相關 tasks，更新各筆與頂層 updatedAt），同步更新 BOARD.md / logs/YYYY-MM.md，保留既有 deletedIds、customTags 與 boardViews，並處理 inbox/ 與 AI_QUEUE.md。';
   }
 
   function getClaudeHandoffPrompt() {
     return [
-      '我們剛剛把 MyCloudOffice 升級到 V2.15（冷熱分離＋雙向同步強化），請幫我做一次無縫交接：',
-      '1. 先重新閱讀 22_MyCloudOffice/CLAUDE.md（V2.15 規範）。',
-      '2. 檢視現有的 state.json、BOARD.md 與 logs/ 資料夾（請不要刪除或覆蓋我原本已有的任務、規則、customTags、boardViews 與 deletedIds）。',
-      '3. 雙向同步鐵則：MyCloudOffice 網頁與手機以 state.json 為唯一合併來源（不回讀 .md）。以後每次新增日誌或修改任務進度，務必同步寫入 state.json（含該筆與頂層 updatedAt），再一併更新 BOARD.md 與 logs/YYYY-MM.md。',
-      '4. 最新的任務現況與未結案尾項維持在 state.json（tasks）與 BOARD.md（熱資料），不要把舊月份的過期進度混進最新狀態。',
+      '我們剛剛把 MyCloudOffice 升級到 V2.15.1（整合工作專用 Google 雲端硬碟 mco/work log ＋ 雙向同步強化），請幫我做一次無縫交接：',
+      '1. 先重新閱讀 22_MyCloudOffice/CLAUDE.md（V2.15.1 規範）。',
+      '2. 我的習慣原稿日誌持續累積在工作專用 Google 雲端硬碟的 mco/work log（雲端辦公室相關資料也都在 mco/ 資料夾裡）。以後每次叫你「更新進度」或「寫今日日報」，請先讀 mco/work log 最新日期段落。',
+      '3. 把尚未收錄進 state.json 的最新原稿（保留原意、避免重複寫入）補進 state.json 的 workLogs 陣列，並同步更新相關 tasks 進度與各筆／頂層 updatedAt。',
+      '4. 雙向同步鐵則：MyCloudOffice 網頁與手機只以 state.json 為唯一合併來源（不回讀 .md），請保留既有的 customTags、boardViews 與 deletedIds，並同步更新 BOARD.md 與 logs/YYYY-MM.md。',
       '5. 以後當我說「寫今日日報」請用我的 LINE 群精簡格式（M/D、按設備分類、1/2/3 條列、結尾「以上」）；當我說「整理週報 / 防呆清單 / 試用期或年度考核」再依對應月份讀 logs/，並順便提醒我補上可量化的成果或隱性價值。',
-      '完成後請簡短條列回報：目前 state.json 有幾筆 tasks、幾筆 workLogs、最新日誌日期到哪一天。'
+      '完成後請簡短條列回報：這次從 mco/work log 補齊了幾筆原稿、更新了幾筆任務、目前最新日誌日期到哪一天。'
     ].join('\n');
   }
 
   function getClaudeWeeklyConsolidationPrompt() {
     return [
       '請幫我做本週的 MyCloudOffice 資訊收斂整理（不要猜測、不編造數字、也絕不寫入廠商報價金額）：',
-      '1. 先讀取 22_MyCloudOffice/CLAUDE.md、state.json、BOARD.md、本月 logs/YYYY-MM.md，並檢查 20_inp/ 是否有本週新增檔案。',
-      '2. 檢視最近 7 天的原稿日誌（workLogs）：把歸在「一般紀錄」或專案名稱不一致（同義詞）的紀錄，統一校正專案歸屬，保留原始內容不刪改。',
-      '3. 把分散在各天的相關進度依專案／任務串成最新時間線摘要，回寫更新 state.json 的 tasks 與 BOARD.md（熱資料）。',
-      '4. 條列回報給我：本次整合了哪些分散事項、哪些任務在週報前還缺關鍵佐證／量化成果或等待確認，以及一份可直接用於例會的週報重點大綱。'
+      '1. 先讀取 22_MyCloudOffice/CLAUDE.md、state.json、BOARD.md、本月 logs/YYYY-MM.md，並檢查工作專用 Google 雲端硬碟 mco/work log 與公司 20_inp/ 是否有本週新增內容。',
+      '2. 先把 mco/work log 尚未收錄的紀錄去重補進 state.json（workLogs）與 logs/YYYY-MM.md。',
+      '3. 檢視最近 7 天的原稿日誌（workLogs）：把歸在「一般紀錄」或專案名稱不一致（同義詞）的紀錄，統一校正專案歸屬，保留原始內容不刪改。',
+      '4. 把分散在各天的相關進度依專案／任務串成最新時間線摘要，回寫更新 state.json 的 tasks（含 updatedAt）與 BOARD.md（熱資料）。',
+      '5. 條列回報給我：本次整合了哪些分散事項、哪些任務在週報前還缺關鍵佐證／量化成果或等待確認，以及一份可直接用於例會的週報重點大綱。'
     ].join('\n');
   }
 
@@ -268,13 +269,14 @@
   function buildClaudeInstructionsMd() {
     return [
       CLAUDE_SPEC_MARKER,
-      '# MyCloudOffice × Claude Code 協作說明書（CLAUDE.md · V2.15 雙向同步）',
+      '# MyCloudOffice × Claude Code 協作說明書（CLAUDE.md · V2.15.1 雙向同步）',
       '',
       '歡迎使用 **MyCloudOffice** 本機同步工作區。本資料夾由使用者透過公司 OneDrive 與 MyCloudOffice 網頁介面共同維護，所有機密資料皆留在本機與公司環境內。',
       '',
       '## 核心原則：冷熱分離（避免新舊資訊混淆）',
       '- **熱資料（此刻最新現況）**：`state.json`（`tasks` 陣列）與 `BOARD.md`。**回答「目前進度 / 待辦 / 卡關」時優先讀熱資料**，切勿把舊月份的過期紀錄當成最新狀態。',
       '- **冷資料（100% 原始原稿歷史）**：`logs/YYYY-MM.md` 與 `state.json`（`workLogs` 陣列），採**按月分檔、只增不改**。**只有需要查某天原話、寫今日日報、提煉月度防呆清單（Lesson Learned），或準備試用期／年度考核時，才翻閱對應月份的 `logs/`**。',
+      '- **工作專用 Google Drive `mco/work log`（使用者習慣的持續累積原稿）**：使用者平日會在工作專用 Google 雲端硬碟的 `mco/` 資料夾持續寫入 `work log`（相關雲端辦公室資料也都在 `mco/` 內）。每次更新進度、寫日報或週收斂時，**請先讀取 `mco/work log` 最新日期段落**，把尚未收錄的內容（去重、保留原意）補寫進 `state.json`（`workLogs` 與相關 `tasks`，並更新各筆與頂層 `updatedAt`），再同步更新 `BOARD.md` 與 `logs/YYYY-MM.md`。',
       '',
       '## 資料夾結構',
       '- `state.json`：唯一事實來源（Single Source of Truth），由網頁與 Claude Code 雙向讀寫。',
