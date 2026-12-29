@@ -4,7 +4,7 @@
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
   const _verMeta = document.querySelector('meta[name="mco-version"]');
-  const APP_VERSION = (_verMeta && _verMeta.content ? _verMeta.content.trim() : '') || 'V3.0.0';
+  const APP_VERSION = (_verMeta && _verMeta.content ? _verMeta.content.trim() : '') || 'V3.0.1';
   const INBOX_DRAFT_KEY = 'mco_inbox_draft_v1';
   const WORKLOG_EDIT_DRAFT_KEY = 'mco_worklog_edit_draft_v1';
 
@@ -3277,7 +3277,7 @@
     if (info.isSop) {
       body.innerHTML =
         '<div class="sop-step">' +
-          '<h3>1. 秒記不遺漏（今日）</h3>' +
+          '<h3>1. 秒記不遺漏（收件）</h3>' +
           '<p>收到訊息直接打字、語音或貼截圖，按「記錄」立即存好並高亮在下方。需要轉成待辦時點「轉任務」即可。</p>' +
         '</div>' +
         '<div class="sop-step">' +
