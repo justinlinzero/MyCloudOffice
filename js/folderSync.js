@@ -9,8 +9,10 @@
   const BOARD_FILE = 'BOARD.md';
   const QUEUE_FILE = 'AI_QUEUE.md';
   const CLAUDE_FILE = 'CLAUDE.md';
-  const CLAUDE_SPEC_MARKER = '<!-- mco-claude-spec: v2.15.1 -->';
+  const CLAUDE_SPEC_MARKER = '<!-- mco-claude-spec: v3.0.0 -->';
   const LOGS_DIR = 'logs';
+  const IMAGES_DIR = 'images';
+  const REPORTS_DIR = 'reports';
   const INBOX_DIR = 'inbox';
   const PROCESSED_DIR = 'processed';
   const INBOX_README = 'README.txt';
@@ -40,29 +42,39 @@
   }
 
   function getClaudePrompt() {
-    return '請閱讀本資料夾的 CLAUDE.md（V2.15.1 雙向同步），優先看 BOARD.md、state.json 與工作專用 Google 雲端硬碟的 mco/work log（最新日期段落）；把尚未收錄的日誌原稿去重補入 state.json（workLogs 與相關 tasks，更新各筆與頂層 updatedAt），同步更新 BOARD.md / logs/YYYY-MM.md，保留既有 deletedIds、customTags 與 boardViews，並處理 inbox/ 與 AI_QUEUE.md。';
+    return '請閱讀本資料夾的 CLAUDE.md（V3.0.0），優先看 BOARD.md 與 state.json（若要讀 mco/work log，請僅單向讀取最新日期段落、絕不修改 work log，並依 wl_doc_ 去重）；同步更新 state.json（含各筆與頂層 updatedAt）、BOARD.md、logs/YYYY-MM.md，保留既有 deletedIds、customTags、boardViews 與 imageFile，並處理 inbox/ 與 AI_QUEUE.md。';
   }
 
   function getClaudeHandoffPrompt() {
     return [
-      '我們剛剛把 MyCloudOffice 升級到 V2.15.1（整合工作專用 Google 雲端硬碟 mco/work log ＋ 雙向同步強化），請幫我做一次無縫交接：',
-      '1. 先重新閱讀 22_MyCloudOffice/CLAUDE.md（V2.15.1 規範）。',
-      '2. 我的習慣原稿日誌持續累積在工作專用 Google 雲端硬碟的 mco/work log（雲端辦公室相關資料也都在 mco/ 資料夾裡）。以後每次叫你「更新進度」或「寫今日日報」，請先讀 mco/work log 最新日期段落。',
-      '3. 把尚未收錄進 state.json 的最新原稿（保留原意、避免重複寫入）補進 state.json 的 workLogs 陣列，並同步更新相關 tasks 進度與各筆／頂層 updatedAt。',
-      '4. 雙向同步鐵則：MyCloudOffice 網頁與手機只以 state.json 為唯一合併來源（不回讀 .md），請保留既有的 customTags、boardViews 與 deletedIds，並同步更新 BOARD.md 與 logs/YYYY-MM.md。',
-      '5. 以後當我說「寫今日日報」請用我的 LINE 群精簡格式（M/D、按設備分類、1/2/3 條列、結尾「以上」）；當我說「整理週報 / 防呆清單 / 試用期或年度考核」再依對應月份讀 logs/，並順便提醒我補上可量化的成果或隱性價值。',
-      '完成後請簡短條列回報：這次從 mco/work log 補齊了幾筆原稿、更新了幾筆任務、目前最新日誌日期到哪一天。'
+      '我們已把 MyCloudOffice 升級到 V3.0.0（極簡三分頁＋單一「記錄」＋圖片外部化 images/＋單向 mco/work log＋雙向 OneDrive 同步），請幫我做一次無縫交接：',
+      '1. 重新閱讀 22_MyCloudOffice/CLAUDE.md（V3.0.0 規範）。',
+      '2. 分工定案：MyCloudOffice 負責秒記、看板、簡短 LINE 群日報與三方同步；深度週報、試用期考核與年度考核一律交由你產出，並存進 22_MyCloudOffice/reports/（例如 reports/YYYY-Www_週報.md、reports/YYYY-MM_考核回顧.md）。',
+      '3. mco/work log 採「我本人維護、單向流進 MCO」：你絕對不要修改或回寫 Google 雲端的 mco/work log；若需要補漏，請先比對 state.json 的 workLogs（特別留意 wl_doc_ 開頭的已匯入 ID），避免重複寫入。',
+      '4. state.json 已將截圖外部化至 images/<id>.jpg（欄位為 imageFile），讀起來極輕量；請保留既有的 imageFile、linkedTaskId、customTags、boardViews、reportDraft 與 deletedIds 勿清空。',
+      '5. 雙向同步鐵則：網頁與手機只以 state.json 為唯一合併來源（不回讀 .md），每次修改務必同步更新該筆與頂層 updatedAt ISO 時間字串，再更新 BOARD.md 與 logs/YYYY-MM.md。',
+      '完成後請簡短條列回報你讀到的目前最新日誌日期與任務總數。'
     ].join('\n');
   }
 
   function getClaudeWeeklyConsolidationPrompt() {
     return [
-      '請幫我做本週的 MyCloudOffice 資訊收斂整理（不要猜測、不編造數字、也絕不寫入廠商報價金額）：',
-      '1. 先讀取 22_MyCloudOffice/CLAUDE.md、state.json、BOARD.md、本月 logs/YYYY-MM.md，並檢查工作專用 Google 雲端硬碟 mco/work log 與公司 20_inp/ 是否有本週新增內容。',
-      '2. 先把 mco/work log 尚未收錄的紀錄去重補進 state.json（workLogs）與 logs/YYYY-MM.md。',
-      '3. 檢視最近 7 天的原稿日誌（workLogs）：把歸在「一般紀錄」或專案名稱不一致（同義詞）的紀錄，統一校正專案歸屬，保留原始內容不刪改。',
-      '4. 把分散在各天的相關進度依專案／任務串成最新時間線摘要，回寫更新 state.json 的 tasks（含 updatedAt）與 BOARD.md（熱資料）。',
-      '5. 條列回報給我：本次整合了哪些分散事項、哪些任務在週報前還缺關鍵佐證／量化成果或等待確認，以及一份可直接用於例會的週報重點大綱。'
+      '請幫我產出本週 MyCloudOffice 週報與資訊收斂（不猜測、不編造數字、絕不寫入廠商報價金額）：',
+      '1. 讀取 22_MyCloudOffice/CLAUDE.md（V3.0.0）、state.json、BOARD.md 與本月 logs/YYYY-MM.md（若有需要參考圖片，請讀 images/ 對應檔案）。',
+      '2. 檢視最近 7 天的 workLogs：把歸在「一般紀錄」或專案同義詞不一致的紀錄統一校正專案歸屬（保留原稿文字不刪改）。',
+      '3. 把分散的相關進度串成最新摘要，更新 state.json 的 tasks（含 updatedAt）與 BOARD.md。',
+      '4. 將本週例會週報輸出到 22_MyCloudOffice/reports/YYYY-Www_週報.md，包含：已完成成果、進行中進度、卡關與待協調、下週計畫，並附上「週報前尚缺量化數字或待確認事項」提醒清單。',
+      '5. 不要修改我的 Google 雲端 mco/work log，也請保留 deletedIds / customTags / boardViews / imageFile。'
+    ].join('\n');
+  }
+
+  function getClaudeReviewPrompt() {
+    return [
+      '請幫我彙整試用期／年度考核回顧素材（不猜測、不編造數字、絕不寫入廠商報價金額）：',
+      '1. 讀取 22_MyCloudOffice/CLAUDE.md（V3.0.0）、state.json（tasks + workLogs）以及對應月份的 logs/YYYY-MM.md。',
+      '2. 依 #成果、#異常、#決策 與已完成任務，整理出：關鍵專案里程碑、問題排查與防呆清單（Lesson Learned）、跨部門協作價值，以及尚未量化但值得補齊的指標清單。',
+      '3. 將結果輸出至 22_MyCloudOffice/reports/YYYY-MM_考核回顧.md。',
+      '4. 不要修改我的 Google 雲端 mco/work log。'
     ].join('\n');
   }
 
@@ -160,6 +172,145 @@
     return written.lastModified || Date.now();
   }
 
+  function dataUrlToBlob(dataUrl) {
+    const str = String(dataUrl || '');
+    const m = str.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+    if (!m) return null;
+    const mime = m[1];
+    const b64 = m[2];
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: mime });
+  }
+
+  function blobToDataUrl(blob) {
+    return new Promise((resolve) => {
+      try {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(blob);
+      } catch (err) {
+        resolve('');
+      }
+    });
+  }
+
+  function safeImageFilename(itemId) {
+    return String(itemId || 'img').replace(/[^a-zA-Z0-9_-]/g, '_') + '.jpg';
+  }
+
+  async function writeBinaryFileIfMissing(directory, name, blob) {
+    try {
+      const existing = await getFileIfExists(directory, name);
+      if (existing) return true;
+      const fh = await directory.getFileHandle(name, { create: true });
+      const writable = await fh.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      return true;
+    } catch (err) {
+      return false;
+    }
+  }
+
+  async function externalizeImagesForDisk(directory, stateObj) {
+    let imagesDir = null;
+    const ensureImagesDir = async () => {
+      if (!imagesDir) imagesDir = await directory.getDirectoryHandle(IMAGES_DIR, { create: true });
+      return imagesDir;
+    };
+
+    const processArr = async (arr) => {
+      if (!Array.isArray(arr)) return [];
+      const out = [];
+      for (let i = 0; i < arr.length; i++) {
+        const item = arr[i];
+        if (!item || typeof item !== 'object') continue;
+        const clone = Object.assign({}, item);
+        delete clone._imgEvicted;
+        if (clone.imageDataUrl && String(clone.imageDataUrl).startsWith('data:image/')) {
+          try {
+            const blob = dataUrlToBlob(clone.imageDataUrl);
+            if (blob) {
+              const dir = await ensureImagesDir();
+              const fname = safeImageFilename(clone.id);
+              const ok = await writeBinaryFileIfMissing(dir, fname, blob);
+              if (ok) {
+                clone.imageFile = IMAGES_DIR + '/' + fname;
+                clone.imageDataUrl = '';
+              }
+            }
+          } catch (err) {
+            // Keep inline fallback if binary write fails
+          }
+        }
+        out.push(clone);
+      }
+      return out;
+    };
+
+    return Object.assign({}, stateObj, {
+      tasks: await processArr(stateObj.tasks),
+      proposals: await processArr(stateObj.proposals),
+      workLogs: await processArr(stateObj.workLogs)
+    });
+  }
+
+  async function hydrateImagesFromDisk(directory, diskState, localState) {
+    const localMap = new Map();
+    ['tasks', 'proposals', 'workLogs'].forEach((key) => {
+      (Array.isArray(localState && localState[key]) ? localState[key] : []).forEach((item) => {
+        if (item && item.id && item.imageDataUrl) {
+          localMap.set(String(item.id), item.imageDataUrl);
+        }
+      });
+    });
+
+    let imagesDir = null;
+    const getImagesDir = async () => {
+      if (imagesDir === false) return null;
+      if (imagesDir) return imagesDir;
+      try {
+        imagesDir = await directory.getDirectoryHandle(IMAGES_DIR);
+        return imagesDir;
+      } catch (err) {
+        imagesDir = false;
+        return null;
+      }
+    };
+
+    const hydrateArr = async (arr) => {
+      if (!Array.isArray(arr)) return;
+      for (let i = 0; i < arr.length; i++) {
+        const item = arr[i];
+        if (!item || !item.id || item.imageDataUrl || !item.imageFile) continue;
+        const localImg = localMap.get(String(item.id));
+        if (localImg) {
+          item.imageDataUrl = localImg;
+          continue;
+        }
+        try {
+          const dir = await getImagesDir();
+          if (!dir) continue;
+          const fname = String(item.imageFile).replace(/^images\//, '');
+          const file = await getFileIfExists(dir, fname);
+          if (file) {
+            const url = await blobToDataUrl(file);
+            if (url) item.imageDataUrl = url;
+          }
+        } catch (err) {
+          // Ignore missing image files gracefully
+        }
+      }
+    };
+
+    await hydrateArr(diskState.tasks);
+    await hydrateArr(diskState.proposals);
+    await hydrateArr(diskState.workLogs);
+  }
+
   function sanitizeStateForDisk(state) {
     // NEVER write settings or settings.apiKey to disk!
     return {
@@ -244,6 +395,9 @@
         lines.push('- **最新進度摘要 (summary)**：' + (t.summary || '尚未填寫'));
         lines.push('- **下一步阻塞點 (blocker)**：' + (t.blocker || '無'));
         lines.push('- **原始來源脈絡 (rawSource)**：' + (t.rawSource || '無'));
+        if (t.imageFile || t.imageDataUrl) {
+          lines.push('- **附圖**：' + (t.imageFile || ('images/' + safeImageFilename(t.id))));
+        }
         lines.push('');
       });
     }
@@ -269,77 +423,59 @@
   function buildClaudeInstructionsMd() {
     return [
       CLAUDE_SPEC_MARKER,
-      '# MyCloudOffice × Claude Code 協作說明書（CLAUDE.md · V2.15.1 雙向同步）',
+      '# MyCloudOffice × Claude Code 協作說明書（CLAUDE.md · V3.0.0）',
       '',
-      '歡迎使用 **MyCloudOffice** 本機同步工作區。本資料夾由使用者透過公司 OneDrive 與 MyCloudOffice 網頁介面共同維護，所有機密資料皆留在本機與公司環境內。',
+      '歡迎使用 **MyCloudOffice V3.0.0** 本機同步工作區。本資料夾由使用者透過公司 OneDrive 與 MyCloudOffice 網頁／手機 App 共同維護，所有機密資料皆留在本機與公司環境內。',
       '',
-      '## 核心原則：冷熱分離（避免新舊資訊混淆）',
+      '## 分工鐵則',
+      '- **MyCloudOffice（手機＋網頁）**：負責極速「記錄」、看板進度管理、全域搜尋、簡短 LINE 群日報與三方同步。',
+      '- **Claude Code（公司電腦）**：負責深度週報、月度防呆清單、試用期（3 月）與年度（7 月）考核回顧，統一輸出至 **`reports/`** 資料夾（例：`reports/YYYY-Www_週報.md`、`reports/YYYY-MM_考核回顧.md`）。',
+      '- **工作專用 Google Drive `mco/work log`（使用者個人原稿・嚴格單向）**：`mco/work log` 由使用者本人維護，**Claude Code 絕對不要修改或回寫 `mco/work log`**。網頁端會單向把新增與微調段落匯入 `state.json`（ID 前綴為 `wl_doc_`）；若需補漏，請先比對既有 `workLogs` 避免重複匯入。',
+      '',
+      '## 核心原則：冷熱分離 ＋ 圖文分離',
       '- **熱資料（此刻最新現況）**：`state.json`（`tasks` 陣列）與 `BOARD.md`。**回答「目前進度 / 待辦 / 卡關」時優先讀熱資料**，切勿把舊月份的過期紀錄當成最新狀態。',
-      '- **冷資料（100% 原始原稿歷史）**：`logs/YYYY-MM.md` 與 `state.json`（`workLogs` 陣列），採**按月分檔、只增不改**。**只有需要查某天原話、寫今日日報、提煉月度防呆清單（Lesson Learned），或準備試用期／年度考核時，才翻閱對應月份的 `logs/`**。',
-      '- **工作專用 Google Drive `mco/work log`（使用者習慣的持續累積原稿）**：使用者平日會在工作專用 Google 雲端硬碟的 `mco/` 資料夾持續寫入 `work log`（相關雲端辦公室資料也都在 `mco/` 內）。每次更新進度、寫日報或週收斂時，**請先讀取 `mco/work log` 最新日期段落**，把尚未收錄的內容（去重、保留原意）補寫進 `state.json`（`workLogs` 與相關 `tasks`，並更新各筆與頂層 `updatedAt`），再同步更新 `BOARD.md` 與 `logs/YYYY-MM.md`。',
+      '- **冷資料（100% 原始原稿歷史）**：`logs/YYYY-MM.md` 與 `state.json`（`workLogs` 陣列），按月分檔、只增不改。寫週報或考核時才跨月翻閱對應 `logs/`。',
+      '- **圖文分離（V3.0.0）**：網頁寫入 OneDrive 時會將截圖抽離至 **`images/<id>.jpg`**，並在 `state.json` 僅留輕量欄位 **`imageFile`**（如 `"images/log_abc.jpg"`），讓 `state.json` 維持數十 KB 純文字不吃光 Context。需要看截圖時再依 `imageFile` 讀檔。',
       '',
       '## 資料夾結構',
       '- `state.json`：唯一事實來源（Single Source of Truth），由網頁與 Claude Code 雙向讀寫。',
       '- `BOARD.md`：給人快速閱讀的 Markdown 任務總表，每次更新 `state.json` 後請一併同步。',
       '- `AI_QUEUE.md`：目前所有狀態為 `ai_working` 的交辦任務摘要清單。',
-      '- `logs/YYYY-MM.md`：按月自動歸檔的原稿日誌（等同使用者的文檔 A，例如 `logs/2026-12.md`）。',
-      '- `inbox/`：外部進件區（例如 Power Automate 匯出的 Outlook / Teams 檔案、`.eml`、`.md`、`.txt`）。',
-      '- `inbox/processed/`：已解析完畢並歸檔的收件匣原始檔。',
+      '- `logs/YYYY-MM.md`：按月自動歸檔的原稿日誌。',
+      '- `images/`：外部化儲存的截圖附件（避免 Base64 塞爆 `state.json`）。',
+      '- `reports/`：Claude Code 產出的深度週報、防呆清單與考核回顧。',
+      '- `inbox/` 與 `inbox/processed/`：外部收件匣與已歸檔原始檔。',
       '',
       '## `state.json` 資料格式',
       '頂層欄位必須維持合法 UTF-8 JSON（切勿寫入任何 API Key 或個人密碼）：',
       '- `version`: 固定為 `1`',
-      '- `updatedAt`: ISO 時間字串（例如 `"2026-12-28T08:00:00.000Z"`）',
-      '- `tasks`: 熱資料任務陣列，每筆包含：',
-      '  - `id`（字串）、`title`（字串）、`project`（字串）',
-      '  - `status`：僅限 `todo` | `ai_working` | `review` | `waiting` | `done`',
-      '  - `priority`：僅限 `high` | `medium` | `low`',
-      '  - `dueDate`（`YYYY-MM-DD`）、`sources`（字串陣列，如 `["Outlook"]`）',
-      '  - `waitingOn`、`waitingSince`（`YYYY-MM-DD`）',
-      '  - `goal`、`context`、`summary`、`blocker`、`rawSource`',
-      '  - `aiDraft`（字串）、`aiOptions`（3 個應對方案的字串陣列）',
-      '  - `createdAt`、`updatedAt`、`completedAt`',
-      '- `proposals`: 待人工拍板的提案陣列，每筆包含：',
-      '  - `id`、`actionType`（`create_task` | `update_task`）、`targetTaskId`',
-      '  - `title`、`project`、`source`、`priority`、`dueDate`、`goal`、`context`、`summary`、`blocker`、`rawSource`、`imageDataUrl`、`createdAt`',
-      '- `workLogs`: 冷資料原稿日誌陣列（與 `logs/YYYY-MM.md` 同步），每筆包含：',
-      '  - `id`（字串）、`date`（`YYYY-MM-DD`）、`time`（`HH:MM`）',
-      '  - `project`（設備或專案名，如 `老化機`、`COC`、`AOI`、`MES`）',
-      '  - `source`（`LINE` | `Teams` | `Outlook` | `口述` | `共用資料夾` | `手動`）',
-      '  - `tags`（字串陣列，不含 `#`；常用標籤：`異常`、`決策`、`成果`、`待確認`）',
-      '  - `text`（100% 原始原稿內容，勿任意改寫原意）',
-      '  - `imageDataUrl`（選填，圖片附件）、`createdAt`（ISO 時間字串）',
-      '- `playbook`: 個人 AI 職場手冊規則（字串陣列）',
-      '- `customTags` / `customTagsUpdatedAt`：使用者自訂的原稿 `#標籤` 清單（請原樣保留勿清空）',
-      '- `boardViews` / `boardViewsUpdatedAt`：使用者自訂的看板視角與版面設定（請原樣保留勿清空）',
-      '- `deletedIds`：跨裝置刪除紀錄表（請原樣保留勿清空，避免已刪項目復活）',
-      '- `reportDraft`: 報告草稿物件（`mode`: `daily` | `weekly` | `review`、`dailyDate`、`dailyText`、`reviewRange`、`reviewText`、`done`、`inProgress`、`blocked`、`nextWeek`、`range`、`project`、`updatedAt`）',
+      '- `updatedAt`: ISO 時間字串（例如 `"2026-12-29T08:00:00.000Z"`）',
+      '- `tasks`: 熱資料任務陣列（`id`、`title`、`project`、`status`: `todo|ai_working|review|waiting|done`、`priority`: `high|medium|low`、`dueDate`、`sources`、`waitingOn`、`waitingSince`、`goal`、`context`、`summary`、`blocker`、`rawSource`、`aiDraft`、`aiOptions`、`imageFile`、`createdAt`、`updatedAt`、`completedAt`）',
+      '- `proposals`: 待人工拍板的提案陣列（遵守 Human-in-the-Loop，新訊息先提案等待核准）',
+      '- `workLogs`: 冷資料原稿日誌陣列（`id`、`date`、`time`、`project`、`source`、`tags`、`text`、`imageFile`、`linkedTaskId`、`createdAt`、`updatedAt`）',
+      '- `playbook` / `playbookUpdatedAt`：個人 AI 職場手冊規則',
+      '- `customTags` / `customTagsUpdatedAt`：自訂 `#標籤` 清單（請原樣保留勿清空）',
+      '- `boardViews` / `boardViewsUpdatedAt`：自訂看板視角設定（請原樣保留勿清空）',
+      '- `deletedIds`：90 天刪除墓碑紀錄表（請原樣保留勿清空，避免已刪項目復活）',
+      '- `reportDraft`：向下相容保留欄位（請原樣保留）',
       '',
       '## 標準作業流程',
       '### 1. 處理 `inbox/` 新訊息',
-      '- 讀取 `inbox/` 中尚未處理的 `.json`、`.eml`、`.md`、`.txt` 檔案（忽略 `README.txt` 與隱藏檔）。',
-      '- 分析每份內容屬於哪個專案、是否關聯既有任務、關鍵日期與阻塞點。',
-      '- **重要：遵守人機拍板原則（Human-in-the-Loop）**，不要直接把新訊息寫死成正式任務或覆蓋使用者進度，請先在 `state.json` 的 `proposals` 陣列新增提案卡等待使用者在網頁核准。',
-      '- 處理完成後，將原始檔案搬移至 `inbox/processed/` 並加上時間前綴避免檔名衝突。',
+      '- 讀取 `inbox/` 尚未處理的 `.json`、`.eml`、`.md`、`.txt` 檔案（忽略 `README.txt` 與隱藏檔），在 `state.json` 的 `proposals` 新增提案卡等待核准，並搬移原檔至 `inbox/processed/`。',
       '',
       '### 2. 處理 `ai_working` 交辦任務',
-      '- 掃描 `state.json` 中 `status === "ai_working"` 的任務（也可搭配 `AI_QUEUE.md` 閱讀）。',
-      '- 務必遵循 `playbook` 中的語氣、報告格式與稱呼對照規則。',
-      '- 產出可直接對外使用的 `aiDraft`、3 個可選應對方案寫入 `aiOptions`，並更新簡短清晰的 `summary`。',
-      '- 完成後將該任務的 `status` 改為 `"review"`（待我拍板），並更新 `updatedAt`。',
+      '- 掃描 `state.json` 中 `status === "ai_working"` 的任務（可搭配 `AI_QUEUE.md` 與 `images/` 附圖閱讀），遵守 `playbook` 規範產出 `aiDraft`、`aiOptions`、`summary`，完成後改為 `"review"` 並更新 `updatedAt`。',
       '',
-      '### 3. 產出報告（依對象轉換格式）',
-      '- **LINE 群今日日報**（使用者最常用）：`M/D` 開頭，按設備／專案分類（如 `老化機:`、`AOI裝機進度:`），底下用 `1 `、`2 `、`3 ` 條列，結尾寫 `以上`；若有待追事項可另列 `待確認:`。',
-      '- **週報 / 主管例會**：依 `tasks` 與 `playbook` 更新 `state.json` 的 `reportDraft`（`done`、`inProgress`、`blocked`、`nextWeek`）。',
-      '- **月度防呆清單 / 試用期（3 月）與年度考核（7 月）**：跨月份讀取對應的 `logs/YYYY-MM.md`，提煉異常根因與防呆標準（Lesson Learned），並主動提醒使用者補充可量化的成果數字（時間、數量、良率、風險降低）與難以量化的協作價值。',
-      '- 寫完後同步更新 `BOARD.md` 方便人眼瀏覽。',
+      '### 3. 產出報告（輸出至 `reports/`）',
+      '- **LINE 群今日日報**：`M/D` 開頭，按設備分類、`1 / 2 / 3` 條列、結尾 `以上`。',
+      '- **週報 / 主管例會**：輸出至 `reports/YYYY-Www_週報.md`，並提醒尚缺量化數字或待確認事項。',
+      '- **試用期（3 月）與年度考核（7 月）**：跨月閱讀 `logs/YYYY-MM.md`，輸出至 `reports/YYYY-MM_考核回顧.md`。',
       '',
       '## 安全與品質護欄',
-      '- **絕對不要刪除**使用者既有的任務、原稿日誌或職場手冊規則，除非使用者明確指示。',
-      '- **絕對不要捏造**未出現在檔案或脈絡中的日期、金額、人名或承諾。',
-      '- **保持合法 UTF-8 JSON**：寫回 `state.json` 前請自我檢查 JSON 語法是否完整無尾逗號。',
-      '- **跨裝置雙向同步鐵則（V2.15）**：網頁與手機**只以 `state.json` 為唯一合併來源（不回讀 `.md`）**。每次新增日誌或修改任務時，**務必同步寫入 `state.json`（含該筆 `updatedAt` 與頂層 `updatedAt` ISO 時間字串）**，再更新 `BOARD.md` 與 `logs/YYYY-MM.md`，否則網頁與手機不會看到你的更新！並請保留既有 `deletedIds`、`customTags` 與 `boardViews` 欄位勿清空。',
-      '- 完成後請簡短條列回報：「新增幾張提案卡、完成幾筆 AI 任務草稿、補齊/歸檔幾筆原稿日誌」。',
+      '- **絕對不要刪除**使用者既有的任務、原稿日誌或職場手冊規則，也**絕不修改 `mco/work log`**。',
+      '- **絕對不要捏造**日期、金額、人名或承諾；**廠商報價金額嚴禁寫入任何報告或檔案**。',
+      '- **雙向同步鐵則（V3.0.0）**：網頁與手機**只以 `state.json` 為唯一合併來源（不回讀 `.md`）**。每次異動務必同步更新該筆 `updatedAt` 與頂層 `updatedAt`，保留既有 `deletedIds`、`customTags`、`boardViews`、`imageFile`、`linkedTaskId` 與 `reportDraft`，再同步更新 `BOARD.md` 與 `logs/YYYY-MM.md`。',
+      '- 完成後簡短條列回報：「新增幾張提案卡、完成幾筆 AI 草稿、更新幾筆任務／日誌、報告儲存路徑」。',
       ''
     ].join('\n');
   }
@@ -488,6 +624,8 @@
     const inboxDir = await directory.getDirectoryHandle(INBOX_DIR, { create: true });
     await inboxDir.getDirectoryHandle(PROCESSED_DIR, { create: true });
     await directory.getDirectoryHandle(LOGS_DIR, { create: true });
+    await directory.getDirectoryHandle(IMAGES_DIR, { create: true });
+    await directory.getDirectoryHandle(REPORTS_DIR, { create: true });
 
     const claudeFile = await getFileIfExists(directory, CLAUDE_FILE);
     if (!claudeFile) {
@@ -523,7 +661,8 @@
 
   async function writeCompanionFilesAndState(state) {
     const S = window.MCO.Storage;
-    const sanitized = sanitizeStateForDisk(state);
+    const sanitizedRaw = sanitizeStateForDisk(state);
+    const sanitized = await externalizeImagesForDisk(dirHandle, sanitizedRaw);
     const mtime = await writeTextFile(dirHandle, STATE_FILE, JSON.stringify(sanitized, null, 2));
     await writeTextFile(dirHandle, BOARD_FILE, S.exportMarkdownSSOT(sanitized));
     await writeTextFile(dirHandle, QUEUE_FILE, buildAIQueueMarkdown(sanitized));
@@ -607,6 +746,7 @@
         const text = await existing.text();
         const parsed = JSON.parse(text);
         const diskState = mergeDiskStateWithLocalSettings(parsed, currentState && currentState.settings);
+        await hydrateImagesFromDisk(handle, diskState, currentState);
         const merged = S.mergeStates(currentState, diskState);
         if (!S.statesContentEqual(diskState, merged)) {
           await writeCompanionFilesAndState(merged);
@@ -703,6 +843,7 @@
         const text = await stateFile.text();
         const diskObj = JSON.parse(text);
         const diskState = mergeDiskStateWithLocalSettings(diskObj, currentState && currentState.settings);
+        await hydrateImagesFromDisk(dirHandle, diskState, currentState);
         nextState = S.mergeStates(currentState, diskState);
         diskBehind = !S.statesContentEqual(diskState, nextState);
         lastLoadedMtime = stateFile.lastModified || Date.now();
@@ -820,6 +961,7 @@
     getClaudePrompt,
     getClaudeHandoffPrompt,
     getClaudeWeeklyConsolidationPrompt,
+    getClaudeReviewPrompt,
     buildAIQueueMarkdown,
     buildClaudeInstructionsMd,
     parseInboxFileContent,

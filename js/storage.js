@@ -910,7 +910,7 @@
     const proposals = Array.isArray(st.proposals) ? st.proposals : [];
     const workLogs = Array.isArray(st.workLogs) ? st.workLogs : [];
     if (tasks.length === 0 && proposals.length === 0 && workLogs.length === 0) {
-      return true;
+      return Object.keys(pruneDeletedIds(st.deletedIds)).length === 0;
     }
     const allDemoTasks = tasks.every((t) => String((t && t.id) || '').startsWith('t_demo_'));
     const allDemoProps = proposals.every((p) => String((p && p.id) || '').startsWith('p_demo_'));
@@ -938,14 +938,23 @@
     state.deletedIds[String(id)] = new Date().toISOString();
   }
 
+  function stripTransientItemFields(item) {
+    if (!item || typeof item !== 'object') return item;
+    const clone = Object.assign({}, item);
+    delete clone.imageFile;
+    delete clone._imgEvicted;
+    return clone;
+  }
+
   function sanitizeStateForCloud(state) {
     const seed = createSeedState();
+    const cleanArr = (arr) => (Array.isArray(arr) ? arr.map(stripTransientItemFields) : []);
     return {
       version: 1,
       updatedAt: (state && state.updatedAt) || new Date().toISOString(),
-      tasks: Array.isArray(state && state.tasks) ? state.tasks : [],
-      proposals: Array.isArray(state && state.proposals) ? state.proposals : [],
-      workLogs: Array.isArray(state && state.workLogs) ? state.workLogs : [],
+      tasks: cleanArr(state && state.tasks),
+      proposals: cleanArr(state && state.proposals),
+      workLogs: cleanArr(state && state.workLogs),
       playbook: Array.isArray(state && state.playbook) ? state.playbook : [],
       playbookUpdatedAt: (state && state.playbookUpdatedAt) || '',
       customTags: getLogTags(state),
@@ -962,6 +971,7 @@
     const seed = createSeedState();
     const sortById = (arr) => (Array.isArray(arr) ? arr.slice() : [])
       .filter(Boolean)
+      .map(stripTransientItemFields)
       .sort((a, b) => String(a.id || '').localeCompare(String(b.id || '')));
     const del = pruneDeletedIds(st.deletedIds);
     const delSorted = {};
@@ -1050,9 +1060,20 @@
           newRemoteIds.push(id);
         } else {
           const existing = map.get(id);
-          if (itemTs(item) > itemTs(existing)) {
-            map.set(id, item);
+          const itemIsNewer = itemTs(item) > itemTs(existing);
+          const winner = itemIsNewer ? item : existing;
+          const loser = itemIsNewer ? existing : item;
+          let merged = winner;
+          if (!winner.imageDataUrl && !winner.imageRemovedByUser && loser && loser.imageDataUrl) {
+            merged = Object.assign({}, merged, { imageDataUrl: loser.imageDataUrl });
           }
+          if (!winner.linkedTaskId && loser && loser.linkedTaskId) {
+            merged = Object.assign({}, merged, { linkedTaskId: loser.linkedTaskId });
+          }
+          if (!winner.imageFile && loser && loser.imageFile && !winner.imageRemovedByUser) {
+            merged = Object.assign({}, merged, { imageFile: loser.imageFile });
+          }
+          map.set(id, merged);
         }
       });
 
@@ -1344,31 +1365,69 @@
     return tokens;
   }
 
+  function bigramDiceSimilarity(a, b) {
+    const s1 = String(a || '');
+    const s2 = String(b || '');
+    if (s1 === s2) return 1;
+    if (s1.length < 2 || s2.length < 2) return 0;
+    const map = new Map();
+    for (let i = 0; i < s1.length - 1; i++) {
+      const bi = s1.slice(i, i + 2);
+      map.set(bi, (map.get(bi) || 0) + 1);
+    }
+    let overlap = 0;
+    for (let i = 0; i < s2.length - 1; i++) {
+      const bi = s2.slice(i, i + 2);
+      const cnt = map.get(bi) || 0;
+      if (cnt > 0) {
+        overlap += 1;
+        map.set(bi, cnt - 1);
+      }
+    }
+    return (2 * overlap) / ((s1.length - 1) + (s2.length - 1));
+  }
+
+  function hasLongCommonPrefixOrSuffix(a, b, minLen) {
+    const s1 = String(a || '');
+    const s2 = String(b || '');
+    if (s1.length < minLen || s2.length < minLen) return false;
+    let p = 0;
+    while (p < s1.length && p < s2.length && s1[p] === s2[p]) p += 1;
+    if (p >= minLen) return true;
+    let q = 0;
+    while (q < s1.length && q < s2.length && s1[s1.length - 1 - q] === s2[s2.length - 1 - q]) q += 1;
+    return q >= minLen;
+  }
+
   function syncWorkLogDocIntoState(state, rawText) {
-    if (!state || !rawText) return { addedLogs: 0, updatedTasks: [] };
+    if (!state || !rawText) return { addedLogs: 0, updatedLogs: 0, updatedTasks: [] };
     if (!Array.isArray(state.workLogs)) state.workLogs = [];
     if (!Array.isArray(state.tasks)) state.tasks = [];
 
     const parsed = parseWorkLogDocument(rawText, getAllProjects(state));
-    if (parsed.length === 0) return { addedLogs: 0, updatedTasks: [] };
+    if (parsed.length === 0) return { addedLogs: 0, updatedLogs: 0, updatedTasks: [] };
 
     const deletedMap = (state.deletedIds && typeof state.deletedIds === 'object') ? state.deletedIds : {};
     const existingIds = new Set();
     const existingByDate = {};
+    const existingWorkLogsByDate = {};
     state.workLogs.forEach((l) => {
       if (!l) return;
       if (l.id) existingIds.add(String(l.id));
       const d = String(l.date || '');
       if (!d) return;
       if (!existingByDate[d]) existingByDate[d] = [];
+      if (!existingWorkLogsByDate[d]) existingWorkLogsByDate[d] = [];
       const norm = normalizeComparableText(l.text);
       if (norm) existingByDate[d].push(norm);
+      if (l.source === 'work log') existingWorkLogsByDate[d].push({ log: l, norm });
     });
 
     const nowIso = new Date().toISOString();
     const today = todayStr();
     const nowTime = nowTimeStr();
     const newlyAdded = [];
+    let updatedLogs = 0;
 
     parsed.forEach((entry) => {
       if (existingIds.has(entry.id) || deletedMap[entry.id]) return;
@@ -1380,6 +1439,36 @@
         return false;
       });
       if (isDup) return;
+
+      // Check same-day fuzzy match for in-place typo/edit updates on work log entries
+      const candidates = existingWorkLogsByDate[entry.date] || [];
+      let fuzzyMatch = null;
+      let bestSim = 0;
+      candidates.forEach((cand) => {
+        if (!cand || !cand.norm || deletedMap[cand.log.id]) return;
+        const sim = bigramDiceSimilarity(cand.norm, norm);
+        const longEdge = hasLongCommonPrefixOrSuffix(cand.norm, norm, 10);
+        if ((sim >= 0.75 || longEdge) && sim > bestSim) {
+          bestSim = sim;
+          fuzzyMatch = cand;
+        }
+      });
+
+      if (fuzzyMatch) {
+        const target = fuzzyMatch.log;
+        if (target.text !== entry.text) {
+          target.text = entry.text;
+          target.project = entry.project || target.project;
+          const mergedTags = Array.from(new Set([].concat(target.tags || [], entry.tags || [])));
+          target.tags = mergedTags;
+          target.updatedAt = nowIso;
+          fuzzyMatch.norm = norm;
+          if (!existingByDate[entry.date]) existingByDate[entry.date] = [];
+          existingByDate[entry.date].push(norm);
+          updatedLogs += 1;
+        }
+        return;
+      }
 
       const logObj = {
         id: entry.id,
@@ -1398,10 +1487,12 @@
       existingIds.add(entry.id);
       if (!existingByDate[entry.date]) existingByDate[entry.date] = [];
       existingByDate[entry.date].push(norm);
+      if (!existingWorkLogsByDate[entry.date]) existingWorkLogsByDate[entry.date] = [];
+      existingWorkLogsByDate[entry.date].push({ log: logObj, norm });
     });
 
     if (newlyAdded.length === 0) {
-      return { addedLogs: 0, updatedTasks: [] };
+      return { addedLogs: 0, updatedLogs, updatedTasks: [] };
     }
 
     state.workLogs.sort((a, b) => {
@@ -1477,7 +1568,7 @@
       }
     });
 
-    return { addedLogs: newlyAdded.length, updatedTasks: Array.from(updatedTaskIds) };
+    return { addedLogs: newlyAdded.length, updatedLogs, updatedTasks: Array.from(updatedTaskIds) };
   }
 
   function pruneOldImages(state, opts) {
@@ -1485,7 +1576,6 @@
     const options = opts || {};
     const mode = options.mode || 'auto';
     const targetBytes = Number(options.targetBytes) || (3.5 * 1024 * 1024);
-    const nowIso = new Date().toISOString();
     let count = 0;
     let freedBytes = 0;
 
@@ -1493,10 +1583,11 @@
       if (!item || !item.imageDataUrl) return false;
       const len = String(item.imageDataUrl).length;
       item.imageDataUrl = '';
+      item._imgEvicted = true;
       if (isLog && !String(item.text || '').trim()) {
         item.text = '（舊截圖已自動瘦身）';
       }
-      item.updatedAt = nowIso;
+      // Do NOT modify item.updatedAt so phone local cache pruning never erases OneDrive/PC screenshots
       count += 1;
       freedBytes += len * 2;
       return true;
@@ -1730,6 +1821,7 @@
     getTaskClosureHints,
     getReportClosureAudit,
     genId,
+    hashShort,
     extractTagsFromText,
     normalizeTagName,
     getLogTags,

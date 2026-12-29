@@ -1,29 +1,24 @@
-const CACHE_NAME = 'mycloudoffice-v2.16.2';
+const CACHE_NAME = 'mycloudoffice-v3.0.0';
 const ASSETS = [
   './',
   './index.html',
-  './styles.css?v=2.16.2',
+  './styles.css?v=3.0.0',
   './manifest.json',
   './icon.svg',
-  './js/storage.js?v=2.16.2',
-  './js/ai.js?v=2.16.2',
-  './js/folderSync.js?v=2.16.2',
-  './js/lineSync.js?v=2.16.2',
-  './js/app.js?v=2.16.2'
+  './js/storage.js?v=3.0.0',
+  './js/ai.js?v=3.0.0',
+  './js/folderSync.js?v=3.0.0',
+  './js/lineSync.js?v=3.0.0',
+  './js/app.js?v=3.0.0'
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
       .then((cache) =>
-        Promise.all(
-          ASSETS.map((asset) =>
-            cache.add(new Request(asset, { cache: 'reload' })).catch(() => null)
-          )
-        )
+        cache.addAll(ASSETS.map((asset) => new Request(asset, { cache: 'reload' })))
       )
       .then(() => self.skipWaiting())
-      .catch(() => self.skipWaiting())
   );
 });
 

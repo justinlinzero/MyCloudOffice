@@ -3,13 +3,14 @@
   const AI = window.MCO.AI;
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
-  const APP_VERSION = 'V2.16.2';
+  const _verMeta = document.querySelector('meta[name="mco-version"]');
+  const APP_VERSION = (_verMeta && _verMeta.content ? _verMeta.content.trim() : '') || 'V3.0.0';
   const INBOX_DRAFT_KEY = 'mco_inbox_draft_v1';
   const WORKLOG_EDIT_DRAFT_KEY = 'mco_worklog_edit_draft_v1';
 
   let state = S.loadState();
   let activeTab = 'today';
-  let activeSource = 'LINE';
+  let activeSource = '手動';
   let boardProjectFilter = 'all';
   let boardStaleOnly = false;
   let boardSearch = '';
@@ -18,9 +19,9 @@
   let pendingLineSendImage = '';
   let draggingTaskId = '';
   let settleTaskId = '';
-  let teleprompterFontRem = 1.6;
   let recognition = null;
   let isRecording = false;
+  let wasVoiceInput = false;
   let overlayStack = [];
   let isHandlingPop = false;
   let ignorePopCount = 0;
@@ -43,20 +44,31 @@
   let diskPollTimer = null;
   let remindedFolderReconnect = false;
   let isSyncingWorkLog = false;
-  let worklogFilter = 'today';
-  let worklogSearch = '';
   let worklogShowAll = false;
-  let skipNextAutoLog = false;
-  let reportClosureCollapsed = false;
   let activeInboxProject = 'auto';
   let isManagingTags = false;
-  let worklogGroupBy = 'project';
+  let worklogGroupBy = 'date';
   let activeBoardViewId = 'v_status';
   let isManagingBoardViews = false;
   let tableSortBy = 'default';
   let tableSortDir = 'asc';
   let pendingAiGuard = null;
   let batchAiCandidates = [];
+  // V3.0.0 State
+  let selectedLogDate = S.todayStr();
+  let recordToSelectedDate = false;
+  let focusDrawerOpen = false;
+  let highlightedLogId = '';
+  let pendingTaskFromLogId = '';
+  let globalSearchFilter = 'all';
+  let globalSearchTimer = null;
+  let syncInFlight = null;
+  let pendingSyncOpts = null;
+  let lastSyncReport = { at: '', ok: true, summary: '尚未同步', steps: {} };
+  let isOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+  let pendingUndos = new Map();
+  let deferredAutoSyncTimer = null;
+  let boardPopoverOpen = false;
 
   const HELP_CONTENT = {
     briefing: {
@@ -177,18 +189,97 @@
       .replace(/'/g, '&#39;');
   }
 
-  function showToast(msg, type) {
+  function showToast(msg, type, opts) {
     const container = $('toast-container');
     if (!container) return;
+    const options = opts || {};
+    const durationMs = Number(options.durationMs) || (options.actionLabel ? 5000 : 2800);
     const el = document.createElement('div');
     el.className = 'toast' + (type ? ' ' + type : '');
-    el.textContent = msg;
-    container.appendChild(el);
-    setTimeout(() => {
+    const textSpan = document.createElement('span');
+    textSpan.className = 'toast-msg';
+    textSpan.textContent = msg;
+    el.appendChild(textSpan);
+
+    let removed = false;
+    const dismiss = () => {
+      if (removed) return;
+      removed = true;
       el.style.opacity = '0';
       el.style.transition = 'opacity 0.2s';
       setTimeout(() => el.remove(), 220);
-    }, 2800);
+    };
+
+    if (options.actionLabel && typeof options.onAction === 'function') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-action-btn';
+      btn.textContent = options.actionLabel;
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        dismiss();
+        options.onAction();
+      });
+      el.appendChild(btn);
+    }
+
+    container.appendChild(el);
+    setTimeout(dismiss, durationMs);
+  }
+
+  function scheduleUndoableAction(cfg) {
+    const id = String((cfg && cfg.id) || S.genId('undo'));
+    if (pendingUndos.has(id)) {
+      const prev = pendingUndos.get(id);
+      clearTimeout(prev.timer);
+      if (typeof prev.commitFinal === 'function') prev.commitFinal();
+      pendingUndos.delete(id);
+    }
+    if (typeof cfg.applyLocal === 'function') cfg.applyLocal();
+    const timer = setTimeout(() => {
+      pendingUndos.delete(id);
+      if (typeof cfg.commitFinal === 'function') cfg.commitFinal();
+    }, 5000);
+    pendingUndos.set(id, { timer, commitFinal: cfg.commitFinal });
+    showToast(cfg.label || '已執行', cfg.type || '', {
+      actionLabel: '復原',
+      durationMs: 5000,
+      onAction: () => {
+        const entry = pendingUndos.get(id);
+        if (!entry) return;
+        clearTimeout(entry.timer);
+        pendingUndos.delete(id);
+        if (typeof cfg.revertLocal === 'function') cfg.revertLocal();
+        showToast('已復原', 'success');
+      }
+    });
+  }
+
+  function flushPendingUndos() {
+    if (pendingUndos.size === 0) return;
+    const entries = Array.from(pendingUndos.values());
+    pendingUndos.clear();
+    entries.forEach((entry) => {
+      clearTimeout(entry.timer);
+      if (typeof entry.commitFinal === 'function') entry.commitFinal();
+    });
+  }
+
+  function safeReloadWithBreaker(msg) {
+    try {
+      const last = Number(sessionStorage.getItem('mco_last_reload_at') || 0);
+      if (last && Date.now() - last < 15000) {
+        swReloading = false;
+        showToast('新版已就緒，請手動重新整理頁面');
+        return;
+      }
+      sessionStorage.setItem('mco_last_reload_at', String(Date.now()));
+    } catch (err) {
+      // Ignore sessionStorage errors
+    }
+    swReloading = true;
+    showToast(msg || '已偵測到新版本，正在重新載入...', 'success');
+    setTimeout(() => window.location.reload(), 250);
   }
 
   function copyToClipboard(text, successMsg) {
@@ -276,7 +367,6 @@
         S.saveState(state);
         renderToday();
         renderBoard();
-        renderReport();
         renderSettings();
         updateGlobalBadges();
         scheduleCloudPush(600);
@@ -328,11 +418,9 @@
     }
     const meta = $('meta-theme-color');
     if (meta) meta.setAttribute('content', nextTheme === 'light' ? '#F6F8FB' : '#0B1120');
-    const btn = $('theme-toggle-btn');
-    if (btn) {
-      btn.textContent = nextTheme === 'light' ? '☾' : '☀';
-      btn.title = nextTheme === 'light' ? '切換深色模式' : '切換淺色模式';
-      btn.setAttribute('aria-label', nextTheme === 'light' ? '切換深色模式' : '切換淺色模式');
+    const themeBtn = $('settings-theme-btn');
+    if (themeBtn) {
+      themeBtn.textContent = nextTheme === 'light' ? '切換深色' : '切換淺色';
     }
     try {
       localStorage.setItem('mco_theme', nextTheme);
@@ -457,14 +545,14 @@
 
   function switchTab(tab, opts) {
     const options = opts || {};
-    if (!['today', 'board', 'report', 'settings'].includes(tab)) tab = 'today';
+    if (!['today', 'board', 'settings'].includes(tab)) tab = 'today';
     const changed = tab !== activeTab;
     activeTab = tab;
+    closeBoardPopover();
     syncTopTabUI();
 
     if (tab === 'today') renderToday();
     if (tab === 'board') renderBoard();
-    if (tab === 'report') renderReport();
     if (tab === 'settings') renderSettings();
 
     if (changed && !options.fromPop) {
@@ -475,15 +563,29 @@
     }
   }
 
-  function openOverlay(id) {
+  function openOverlay(id, opts) {
+    const options = opts || {};
     const el = $(id);
     if (!el) return;
     el.hidden = false;
     if (!overlayStack.includes(id)) {
       overlayStack.push(id);
-      if (!isHandlingPop) {
+      if (!isHandlingPop && !options.skipPush) {
         pushHistoryMarker({ type: 'overlay', id });
       }
+    }
+  }
+
+  function switchOverlayClean(fromId, toId, openFn) {
+    const fromEl = $(fromId);
+    if (fromEl) fromEl.hidden = true;
+    const idx = overlayStack.lastIndexOf(fromId);
+    if (idx !== -1) overlayStack.splice(idx, 1);
+    if (typeof openFn === 'function') openFn();
+    try {
+      history.replaceState({ type: 'overlay', id: toId }, '');
+    } catch (err) {
+      // Ignore
     }
   }
 
@@ -554,19 +656,6 @@
 
     const claudeMode = isClaudeMode();
     const live = AI.hasLiveKey(state.settings);
-    const pill = $('engine-status-pill');
-    if (pill) {
-      pill.classList.remove('live', 'claude');
-      if (claudeMode) {
-        pill.textContent = 'Claude 協作';
-        pill.classList.add('claude');
-      } else if (live) {
-        pill.textContent = 'Gemini AI';
-        pill.classList.add('live');
-      } else {
-        pill.textContent = '試玩模式';
-      }
-    }
     const tag = $('settings-engine-tag');
     if (tag) {
       tag.classList.remove('live', 'claude');
@@ -583,7 +672,78 @@
     updateFolderSyncUI();
     updateLineSyncUI();
     updateCloudSyncUI();
+    updateSyncStatusButtonUI();
     updateStorageMeter();
+  }
+
+  function updateSyncStatusButtonUI() {
+    const btn = $('sync-status-btn');
+    const dot = $('sync-status-dot');
+    const label = $('sync-status-label');
+    const badge = $('sync-status-badge');
+    const accTag = $('sync-acc-tag');
+    const folderSt = FS ? FS.getStatus() : { permissionState: 'disconnected' };
+    const lineCfg = Boolean(LS && LS.isConfigured(state.settings));
+    const cloudOn = Boolean(lineCfg && state.settings && state.settings.cloudSyncEnabled);
+    const pendingLine = lineCfg ? linePendingCount : 0;
+    const syncing = Boolean(syncInFlight || isSyncingFolder || isSyncingCloud || isSyncingWorkLog);
+
+    let dotCls = 'ok';
+    let text = '同步';
+    let btnCls = '';
+    let accText = '正常';
+    let accCls = 'live';
+
+    if (!isOnline) {
+      dotCls = 'offline';
+      text = '離線';
+      accText = '離線中';
+      accCls = '';
+    } else if (syncing) {
+      dotCls = 'syncing';
+      text = '同步中';
+      accText = '同步中';
+      accCls = 'warn';
+    } else if (cloudSyncUiState === 'error') {
+      dotCls = 'error';
+      text = '異常';
+      btnCls = 'has-error';
+      accText = '異常';
+      accCls = 'warn';
+    } else if (folderSt.permissionState === 'needs_permission') {
+      dotCls = 'warn';
+      text = '需授權';
+      btnCls = 'has-alert';
+      accText = '待授權';
+      accCls = 'warn';
+    } else if (folderHasUpdates || pendingLine > 0) {
+      dotCls = 'warn';
+      text = '有更新';
+      btnCls = 'has-alert';
+      accText = pendingLine > 0 ? 'LINE ' + pendingLine : '有更新';
+      accCls = 'warn';
+    } else if (!cloudOn && folderSt.permissionState === 'disconnected' && !lineCfg) {
+      dotCls = 'offline';
+      text = '本機';
+      accText = '未連線';
+      accCls = '';
+    }
+
+    if (dot) dot.className = 'sync-dot ' + dotCls;
+    if (label) label.textContent = text;
+    if (btn) {
+      btn.classList.remove('has-alert', 'has-error');
+      if (btnCls) btn.classList.add(btnCls);
+    }
+    if (badge) {
+      badge.hidden = pendingLine === 0;
+      badge.textContent = String(pendingLine);
+    }
+    if (accTag) {
+      accTag.classList.remove('live', 'warn');
+      if (accCls) accTag.classList.add(accCls);
+      accTag.textContent = accText;
+    }
   }
 
   function updateLineSyncUI() {
@@ -604,7 +764,7 @@
       settingsPullBtn.hidden = !configured;
       settingsPullBtn.classList.toggle('btn-line-alert', hasPending);
     }
-    ['inbox-send-line-btn', 'report-send-line-btn', 'settings-send-line-btn', 'task-send-line-btn'].forEach((id) => {
+    ['inbox-send-line-btn', 'settings-send-line-btn', 'task-send-line-btn', 'daily-modal-line-btn'].forEach((id) => {
       const btn = $(id);
       if (btn) btn.hidden = !configured;
     });
@@ -671,41 +831,35 @@
       .join('');
   }
 
-  /* ==================== Render: Today View ==================== */
+  /* ==================== Render: Today View (V3.0.0) ==================== */
+  function formatPagerDateLabel(dateStr) {
+    const today = S.todayStr();
+    const yesterday = S.offsetDate(-1);
+    const parts = String(dateStr || today).split('-');
+    const short = parts.length === 3 ? Number(parts[1]) + '/' + Number(parts[2]) : dateStr;
+    if (dateStr === today) return short + ' 今天';
+    if (dateStr === yesterday) return short + ' 昨天';
+    const d = new Date(dateStr + 'T12:00:00');
+    const weekNames = ['日', '一', '二', '三', '四', '五', '六'];
+    return isNaN(d.getTime()) ? short : short + ' 週' + weekNames[d.getDay()];
+  }
+
   function renderBriefing() {
-    const info = AI.generateMorningBriefing(state);
-    const body = $('briefing-content');
-    if (!body) return;
-    body.innerHTML =
-      '<div class="briefing-metrics">' +
-        '<div class="metric-box">' +
-          '<div class="metric-num ' + (info.dueCount > 0 ? 'rose' : 'blue') + '">' + info.dueCount + '</div>' +
-          '<div class="metric-label">今日 / 逾期</div>' +
-        '</div>' +
-        '<div class="metric-box">' +
-          '<div class="metric-num amber">' + info.reviewCount + '</div>' +
-          '<div class="metric-label">待我拍板</div>' +
-        '</div>' +
-        '<div class="metric-box">' +
-          '<div class="metric-num ' + (info.waitingLongCount > 0 ? 'rose' : '') + '">' + info.waitingLongCount + '</div>' +
-          '<div class="metric-label">等超 3 天</div>' +
-        '</div>' +
-      '</div>' +
-      '<p class="briefing-summary">' + esc(info.summary) + '</p>' +
-      '<ul class="briefing-list">' +
-        info.highlights.map((h) => '<li>' + esc(h) + '</li>').join('') +
-      '</ul>';
+    // Kept as no-op alias for legacy callers; V3 uses compact expandable focus bar
+    renderTodayFocus();
   }
 
   function renderProposals() {
+    const sec = $('proposals-section');
     const list = $('proposals-list');
     const countEl = $('proposals-count');
     const proposals = state.proposals || [];
     if (countEl) countEl.textContent = String(proposals.length);
+    if (sec) sec.hidden = proposals.length === 0;
     if (!list) return;
 
     if (proposals.length === 0) {
-      list.innerHTML = '<div class="empty-state">目前沒有待確認提案，把工作訊息貼進上方「萬用投遞箱」試試！</div>';
+      list.innerHTML = '';
       return;
     }
 
@@ -722,7 +876,6 @@
         '<article class="proposal-card" data-proposal-id="' + esc(p.id) + '">' +
           '<div class="proposal-meta">' +
             actionBadge +
-            '<span class="tag tag-slate">' + esc(p.source || 'LINE') + '</span>' +
             '<span class="tag tag-teal">' + esc(p.project || '未分類') + '</span>' +
             prioTag +
           '</div>' +
@@ -741,8 +894,24 @@
   }
 
   function renderTodayFocus() {
+    const info = AI.generateMorningBriefing(state);
+    const toggleBtn = $('focus-bar-toggle');
+    const summaryEl = $('focus-summary-text');
+    const drawer = $('today-focus-drawer');
     const list = $('today-focus-list');
-    const countEl = $('focus-count');
+
+    const parts = [];
+    if (info.dueCount > 0) parts.push('逾期/今日 ' + info.dueCount);
+    if (info.reviewCount > 0) parts.push('待拍板 ' + info.reviewCount);
+    if (info.waitingLongCount > 0) parts.push('久候 ' + info.waitingLongCount);
+    const pendingLine = (LS && LS.isConfigured(state.settings)) ? linePendingCount : 0;
+    if (pendingLine > 0) parts.push('LINE ' + pendingLine);
+
+    if (summaryEl) {
+      summaryEl.textContent = parts.length > 0 ? '📌 ' + parts.join(' · ') : '📌 今日無緊急待辦';
+    }
+    if (toggleBtn) toggleBtn.setAttribute('aria-expanded', focusDrawerOpen ? 'true' : 'false');
+    if (drawer) drawer.hidden = !focusDrawerOpen;
     if (!list) return;
 
     const today = S.todayStr();
@@ -752,9 +921,7 @@
       if (t.dueDate && t.dueDate <= today) return true;
       if (t.status === 'waiting' && S.daysSince(t.waitingSince) >= 3) return true;
       return t.priority === 'high';
-    }).slice(0, 6);
-
-    if (countEl) countEl.textContent = String(focus.length);
+    }).slice(0, 8);
 
     if (focus.length === 0) {
       list.innerHTML = '<div class="empty-state">今日暫無緊急焦點項目。</div>';
@@ -766,35 +933,65 @@
       const waitDays = t.status === 'waiting' ? S.daysSince(t.waitingSince) : 0;
       const dueNote = t.status === 'waiting' && waitDays > 0
         ? '已等 ' + waitDays + ' 天'
-        : (t.dueDate ? (t.dueDate < today ? '逾期 ' + t.dueDate : '到期 ' + t.dueDate) : '未定日期');
+        : (t.dueDate ? (t.dueDate < today ? '逾期 ' + t.dueDate : '到期 ' + t.dueDate) : '未定');
 
       return (
-        '<button type="button" class="focus-item" data-open-task="' + esc(t.id) + '">' +
-          '<div class="focus-item-top">' +
-            '<span class="tag ' + meta.tagClass + '">' + esc(meta.label) + '</span>' +
-            '<span class="field-note">' + esc(dueNote) + '</span>' +
-          '</div>' +
-          '<div class="focus-item-title">' + esc(t.title) + '</div>' +
-          '<div class="focus-item-sub">' + esc(t.project || '未分類') + ' · ' + esc(t.summary || t.goal || '') + '</div>' +
-        '</button>'
+        '<div class="focus-row-v3">' +
+          '<button type="button" class="focus-row-main" data-open-task="' + esc(t.id) + '">' +
+            '<span class="focus-row-title">' + esc(t.title) + '</span>' +
+            '<span class="focus-row-meta">' + esc(meta.label) + ' · ' + esc(t.project || '未分類') + ' · ' + esc(dueNote) + '</span>' +
+          '</button>' +
+          '<button type="button" class="focus-done-btn" data-quick-done="' + esc(t.id) + '" title="標記完成" aria-label="標記完成">✓</button>' +
+        '</div>'
       );
     }).join('');
   }
 
   function renderInboxProjectPills() {
-    const wrap = $('inbox-project-pills');
-    if (!wrap) return;
+    const sel = $('inbox-project-select');
     const projects = typeof S.getAllProjects === 'function' ? S.getAllProjects(state) : S.getProjects(state);
     const list = projects.slice();
     if (activeInboxProject !== 'auto' && !list.includes(activeInboxProject)) {
       list.unshift(activeInboxProject);
     }
-    const items = ['<span class="inbox-project-label">專案：</span>'];
-    items.push('<button type="button" class="pill pill-xs ' + (activeInboxProject === 'auto' ? 'active' : '') + '" data-inbox-project="auto">自動歸類</button>');
-    list.forEach((p) => {
-      items.push('<button type="button" class="pill pill-xs ' + (activeInboxProject === p ? 'active' : '') + '" data-inbox-project="' + esc(p) + '">' + esc(p) + '</button>');
-    });
-    wrap.innerHTML = items.join('');
+    if (sel) {
+      sel.innerHTML = '<option value="auto">自動歸類</option>' +
+        list.map((p) => '<option value="' + esc(p) + '">' + esc(p) + '</option>').join('');
+      sel.value = activeInboxProject || 'auto';
+    }
+    renderInboxBadgesRow();
+  }
+
+  function renderInboxBadgesRow() {
+    const row = $('inbox-badges-row');
+    const lockedChip = $('inbox-locked-project');
+    const lockedName = $('inbox-locked-project-name');
+    const dateGuard = $('inbox-date-guard');
+    const dateGuardText = $('inbox-date-guard-text');
+    const dateToggle = $('inbox-target-date-toggle');
+    const recordBtn = $('inbox-record-btn');
+
+    const isLocked = activeInboxProject && activeInboxProject !== 'auto';
+    const isPastDate = selectedLogDate && selectedLogDate !== S.todayStr();
+
+    if (lockedChip) lockedChip.hidden = !isLocked;
+    if (lockedName && isLocked) lockedName.textContent = '📌 ' + activeInboxProject;
+
+    if (dateGuard) dateGuard.hidden = !isPastDate;
+    if (isPastDate) {
+      const short = formatPagerDateLabel(selectedLogDate);
+      if (dateGuardText) dateGuardText.textContent = recordToSelectedDate ? '將補記到 ' + short : '正檢視 ' + short;
+      if (dateToggle) dateToggle.textContent = recordToSelectedDate ? '改記今天' : '改記這天';
+    }
+    if (recordBtn) {
+      if (isPastDate && recordToSelectedDate) {
+        const parts = selectedLogDate.split('-');
+        recordBtn.textContent = '記到 ' + Number(parts[1]) + '/' + Number(parts[2]);
+      } else {
+        recordBtn.textContent = '記錄';
+      }
+    }
+    if (row) row.hidden = !isLocked && !isPastDate;
   }
 
   function renderInboxTagChips() {
@@ -812,7 +1009,7 @@
       }
       return '<button type="button" class="tag-chip" data-insert-tag="#' + esc(t) + '">#' + esc(t) + '</button>';
     });
-    parts.push('<button type="button" class="tag-chip tag-chip-action" data-open-add-tag="1">+ 標籤</button>');
+    parts.push('<button type="button" class="tag-chip tag-chip-action" data-open-add-tag="1">+</button>');
     parts.push('<button type="button" class="tag-chip tag-chip-action ' + (isManagingTags ? 'active' : '') + '" data-toggle-manage-tags="1">' + (isManagingTags ? '完成' : '管理') + '</button>');
     wrap.innerHTML = parts.join('');
   }
@@ -908,18 +1105,22 @@
     const projBadge = options.hideProject
       ? ''
       : '<span class="tag tag-blue">' + esc(log.project || '一般紀錄') + '</span>';
+    const linkedTask = log.linkedTaskId ? (state.tasks || []).find((t) => t && t.id === log.linkedTaskId) : null;
+    const linkedHtml = linkedTask
+      ? '<button type="button" class="worklog-linked-pill" data-open-task="' + esc(linkedTask.id) + '">已轉任務</button>'
+      : '<button type="button" class="btn btn-soft btn-sm" data-log-to-task="' + esc(log.id) + '">轉任務</button>';
+    const hlClass = highlightedLogId && highlightedLogId === log.id ? ' worklog-highlight' : '';
     return (
-      '<article class="worklog-item" data-log-id="' + esc(log.id) + '">' +
+      '<article class="worklog-item' + hlClass + '" data-log-id="' + esc(log.id) + '">' +
         '<div class="worklog-head">' +
           '<div class="worklog-meta">' +
-            '<span class="worklog-time">' + esc(log.date || '') + ' ' + esc(log.time || '') + '</span>' +
+            '<span class="worklog-time">' + esc(log.time || '') + '</span>' +
             projBadge +
-            '<span class="tag tag-slate">' + esc(log.source || '手動') + '</span>' +
             tagHtml +
           '</div>' +
           '<div class="worklog-actions">' +
             '<button type="button" class="btn btn-secondary btn-sm" data-log-edit="' + esc(log.id) + '">編輯</button>' +
-            '<button type="button" class="btn btn-soft btn-sm" data-log-to-task="' + esc(log.id) + '">轉任務</button>' +
+            linkedHtml +
             '<button type="button" class="btn btn-danger-ghost btn-sm" data-log-delete="' + esc(log.id) + '">刪除</button>' +
           '</div>' +
         '</div>' +
@@ -931,88 +1132,55 @@
 
   function renderWorkLogs() {
     const list = $('worklogs-list');
-    const countEl = $('worklogs-count');
+    const dateBtn = $('worklog-date-btn');
+    const datePicker = $('worklog-date-picker');
+    const nextBtn = $('worklog-date-next');
+    const today = S.todayStr();
+    if (!selectedLogDate) selectedLogDate = today;
+    if (selectedLogDate > today) selectedLogDate = today;
+
+    if (dateBtn) dateBtn.textContent = formatPagerDateLabel(selectedLogDate);
+    if (datePicker) {
+      datePicker.value = selectedLogDate;
+      datePicker.max = today;
+    }
+    if (nextBtn) nextBtn.disabled = selectedLogDate >= today;
+    renderInboxBadgesRow();
+
     if (!list) return;
 
     document.querySelectorAll('#worklogs-dim-switch .pill').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.worklogGroup === worklogGroupBy);
     });
 
-    const tagsList = typeof S.getLogTags === 'function' ? S.getLogTags(state) : ['異常', '決策', '成果', '待確認'];
-    if (worklogFilter.startsWith('#') && !tagsList.includes(worklogFilter.slice(1))) {
-      worklogFilter = 'today';
-    }
-    const filterWrap = $('worklogs-filter-pills');
-    if (filterWrap) {
-      const fBtns = [
-        { val: 'today', label: '今日' },
-        { val: 'month', label: '本月' },
-        { val: 'all', label: '全部' }
-      ].concat(tagsList.map((t) => ({ val: '#' + t, label: '#' + t })));
-      filterWrap.innerHTML = fBtns.map((f) =>
-        '<button type="button" class="pill ' + (worklogFilter === f.val ? 'active' : '') + '" data-worklog-filter="' + esc(f.val) + '">' + esc(f.label) + '</button>'
-      ).join('');
-    }
-
-    const today = S.todayStr();
-    const month = today.slice(0, 7);
-    const kw = worklogSearch.trim().toLowerCase();
-
-    const filtered = (Array.isArray(state.workLogs) ? state.workLogs : []).filter((log) => {
-      if (!log) return false;
-      if (worklogFilter === 'today' && log.date !== today) return false;
-      if (worklogFilter === 'month' && String(log.date || '').slice(0, 7) !== month) return false;
-      if (worklogFilter.startsWith('#')) {
-        const want = worklogFilter.slice(1);
-        const tags = Array.isArray(log.tags) ? log.tags : S.extractTagsFromText(log.text);
-        if (!tags.includes(want)) return false;
-      }
-      if (kw) {
-        const blob = [
-          log.date,
-          log.time,
-          log.project,
-          log.source,
-          (log.tags || []).map((t) => '#' + t).join(' '),
-          log.text
-        ].join(' ').toLowerCase();
-        if (!blob.includes(kw)) return false;
-      }
-      return true;
-    }).sort((a, b) => {
-      const cmp = String(b.date || '').localeCompare(String(a.date || ''));
-      if (cmp !== 0) return cmp;
-      return String(b.createdAt || b.time || '').localeCompare(String(a.createdAt || a.time || ''));
-    });
-
-    if (countEl) countEl.textContent = String(filtered.length);
+    const filtered = (Array.isArray(state.workLogs) ? state.workLogs : [])
+      .filter((log) => log && log.date === selectedLogDate)
+      .sort((a, b) => String(b.createdAt || b.time || '').localeCompare(String(a.createdAt || a.time || '')));
 
     if (filtered.length === 0) {
-      list.innerHTML = '<div class="empty-state">尚無符合條件的原稿紀錄，在上方投遞箱輸入後按「記日誌」即可保存！</div>';
+      const latestLog = (Array.isArray(state.workLogs) ? state.workLogs : [])
+        .filter((l) => l && l.date)
+        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))[0];
+      const jumpBtn = (latestLog && latestLog.date !== selectedLogDate)
+        ? '<div style="margin-top:10px;"><button type="button" class="btn btn-soft btn-sm" id="jump-latest-log-btn" data-jump-date="' + esc(latestLog.date) + '">跳到最近紀錄（' + esc(formatPagerDateLabel(latestLog.date)) + '）</button></div>'
+        : '';
+      list.innerHTML = '<div class="empty-state">' + esc(formatPagerDateLabel(selectedLogDate)) + ' 尚無紀錄' + jumpBtn + '</div>';
       return;
     }
 
-    const limit = worklogShowAll ? filtered.length : 30;
-    const shown = filtered.slice(0, limit);
-    const groupsMap = new Map();
-
-    function pushGroup(key, log) {
-      if (!groupsMap.has(key)) groupsMap.set(key, []);
-      groupsMap.get(key).push(log);
-    }
-
     if (worklogGroupBy === 'project') {
-      shown.forEach((log) => pushGroup(log.project || '一般紀錄', log));
+      const groupsMap = new Map();
+      filtered.forEach((log) => {
+        const key = log.project || '一般紀錄';
+        if (!groupsMap.has(key)) groupsMap.set(key, []);
+        groupsMap.get(key).push(log);
+      });
       const keys = Array.from(groupsMap.keys()).sort((a, b) => {
         if (a === '一般紀錄') return 1;
         if (b === '一般紀錄') return -1;
-        const aTop = groupsMap.get(a)[0];
-        const bTop = groupsMap.get(b)[0];
-        const cmpD = String((bTop && bTop.date) || '').localeCompare(String((aTop && aTop.date) || ''));
-        if (cmpD !== 0) return cmpD;
-        return String((bTop && (bTop.createdAt || bTop.time)) || '').localeCompare(String((aTop && (aTop.createdAt || aTop.time)) || ''));
+        return a.localeCompare(b, 'zh-Hant');
       });
-      const groupsHtml = keys.map((key) => {
+      list.innerHTML = keys.map((key) => {
         const items = groupsMap.get(key);
         return (
           '<section class="worklog-group">' +
@@ -1029,76 +1197,10 @@
           '</section>'
         );
       }).join('');
-      const moreHtml = filtered.length > limit
-        ? '<div class="worklogs-more-wrap"><button type="button" class="btn btn-secondary btn-sm" id="worklogs-show-all-btn">顯示全部（共 ' + filtered.length + ' 筆）</button></div>'
-        : '';
-      list.innerHTML = groupsHtml + moreHtml;
       return;
     }
 
-    if (worklogGroupBy === 'date') {
-      shown.forEach((log) => pushGroup(log.date || today, log));
-      const keys = Array.from(groupsMap.keys()).sort((a, b) => b.localeCompare(a));
-      const groupsHtml = keys.map((dateKey) => {
-        const items = groupsMap.get(dateKey);
-        const parts = dateKey.split('-');
-        const label = parts.length === 3 ? dateKey + '（' + Number(parts[1]) + '/' + Number(parts[2]) + '）' : dateKey;
-        return (
-          '<section class="worklog-group">' +
-            '<div class="worklog-group-head">' +
-              '<div class="worklog-group-title-wrap">' +
-                '<h3 class="worklog-group-title">' + esc(label) + '</h3>' +
-                '<span class="col-count">' + items.length + '</span>' +
-              '</div>' +
-            '</div>' +
-            '<div class="worklog-group-body">' +
-              items.map((l) => renderSingleWorkLogItem(l, { hideProject: false })).join('') +
-            '</div>' +
-          '</section>'
-        );
-      }).join('');
-      const moreHtml = filtered.length > limit
-        ? '<div class="worklogs-more-wrap"><button type="button" class="btn btn-secondary btn-sm" id="worklogs-show-all-btn">顯示全部（共 ' + filtered.length + ' 筆）</button></div>'
-        : '';
-      list.innerHTML = groupsHtml + moreHtml;
-      return;
-    }
-
-    // worklogGroupBy === 'tag'
-    shown.forEach((log) => {
-      const tArr = Array.isArray(log.tags) && log.tags.length > 0 ? log.tags : S.extractTagsFromText(log.text);
-      if (tArr.length === 0) {
-        pushGroup('未標記', log);
-      } else {
-        tArr.forEach((t) => pushGroup(t, log));
-      }
-    });
-    const tagKeys = Array.from(groupsMap.keys()).sort((a, b) => {
-      if (a === '未標記') return 1;
-      if (b === '未標記') return -1;
-      return groupsMap.get(b).length - groupsMap.get(a).length;
-    });
-    const groupsHtml = tagKeys.map((tKey) => {
-      const items = groupsMap.get(tKey);
-      const displayTitle = tKey === '未標記' ? '未標記' : '#' + tKey;
-      return (
-        '<section class="worklog-group">' +
-          '<div class="worklog-group-head">' +
-            '<div class="worklog-group-title-wrap">' +
-              '<h3 class="worklog-group-title">' + esc(displayTitle) + '</h3>' +
-              '<span class="col-count">' + items.length + '</span>' +
-            '</div>' +
-          '</div>' +
-          '<div class="worklog-group-body">' +
-            items.map((l) => renderSingleWorkLogItem(l, { hideProject: false })).join('') +
-          '</div>' +
-        '</section>'
-      );
-    }).join('');
-    const moreHtml = filtered.length > limit
-      ? '<div class="worklogs-more-wrap"><button type="button" class="btn btn-secondary btn-sm" id="worklogs-show-all-btn">顯示全部（共 ' + filtered.length + ' 筆）</button></div>'
-      : '';
-    list.innerHTML = groupsHtml + moreHtml;
+    list.innerHTML = filtered.map((l) => renderSingleWorkLogItem(l, { hideProject: false })).join('');
   }
 
   /* ==================== Render: Kanban Board ==================== */
@@ -1250,26 +1352,60 @@
     });
   }
 
+  function closeBoardPopover() {
+    boardPopoverOpen = false;
+    const pop = $('board-more-popover');
+    const btn = $('board-more-views-btn');
+    if (pop) pop.hidden = true;
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+
   function renderBoardViewsBar(views, activeId) {
     const wrap = $('board-dim-switch');
-    if (!wrap) return;
-    if (isManagingBoardViews) {
-      wrap.innerHTML =
-        views.map((v) =>
-          '<span class="pill view-pill-manage">' +
-            '<span>' + esc(v.name) + '</span>' +
-            '<button type="button" class="view-pill-del" data-delete-view="' + esc(v.id) + '" aria-label="刪除視角 ' + esc(v.name) + '">×</button>' +
-          '</span>'
-        ).join('') +
-        '<button type="button" class="pill view-pill-action" data-reset-views="1">還原預設</button>' +
-        '<button type="button" class="pill view-pill-action active" data-toggle-manage-views="1">完成</button>';
-    } else {
-      wrap.innerHTML =
-        views.map((v) =>
-          '<button type="button" class="pill ' + (v.id === activeId ? 'active' : '') + '" data-board-view="' + esc(v.id) + '">' + esc(v.name) + '</button>'
-        ).join('') +
-        '<button type="button" class="pill view-pill-action" data-open-add-view="1" title="新增自訂視角" aria-label="新增視角">+</button>' +
-        '<button type="button" class="pill view-pill-action" data-toggle-manage-views="1">管理</button>';
+    const pop = $('board-more-popover');
+    const moreBtn = $('board-more-views-btn');
+    const coreIds = ['v_status', 'v_matrix', 'v_person'];
+    const shortLabels = { v_status: '狀態', v_matrix: '緩急', v_person: '對象' };
+
+    const coreViews = coreIds.map((cid) => views.find((v) => v.id === cid)).filter(Boolean);
+    const extraViews = views.filter((v) => !coreIds.includes(v.id));
+    const activeInExtra = extraViews.find((v) => v.id === activeId);
+
+    if (wrap) {
+      wrap.innerHTML = coreViews.map((v) => {
+        const lbl = shortLabels[v.id] || v.name;
+        return '<button type="button" class="pill ' + (v.id === activeId ? 'active' : '') + '" data-board-view="' + esc(v.id) + '">' + esc(lbl) + '</button>';
+      }).join('');
+    }
+    if (moreBtn) {
+      moreBtn.classList.toggle('active', Boolean(activeInExtra));
+      moreBtn.textContent = (activeInExtra ? activeInExtra.name : '更多') + ' ▾';
+      moreBtn.setAttribute('aria-expanded', boardPopoverOpen ? 'true' : 'false');
+    }
+    if (pop) {
+      const itemsHtml = extraViews.map((v) => {
+        const delBtn = isManagingBoardViews
+          ? '<button type="button" class="popover-del-btn" data-delete-view="' + esc(v.id) + '" aria-label="刪除視角">×</button>'
+          : '';
+        return (
+          '<div class="popover-item-row">' +
+            '<button type="button" class="popover-item ' + (v.id === activeId ? 'active' : '') + '" data-board-view="' + esc(v.id) + '">' + esc(v.name) + '</button>' +
+            delBtn +
+          '</div>'
+        );
+      }).join('');
+      const staleCount = (state.tasks || []).filter((t) => t && t.status === 'waiting' && S.daysSince(t.waitingSince) >= 3).length;
+      const staleItem = staleCount > 0
+        ? '<button type="button" class="popover-item ' + (boardStaleOnly ? 'active' : '') + '" id="board-stale-filter-btn">只看久候（' + staleCount + '）</button>'
+        : '';
+      pop.innerHTML =
+        itemsHtml +
+        staleItem +
+        '<div class="popover-divider"></div>' +
+        '<button type="button" class="popover-item" data-open-add-view="1">+ 新增視角</button>' +
+        '<button type="button" class="popover-item ' + (isManagingBoardViews ? 'active' : '') + '" data-toggle-manage-views="1">' + (isManagingBoardViews ? '完成管理' : '管理視角') + '</button>' +
+        '<button type="button" class="popover-item" data-reset-views="1">還原預設</button>';
+      pop.hidden = !boardPopoverOpen;
     }
   }
 
@@ -1463,24 +1599,17 @@
     renderBoardViewsBar(views, activeView.id);
     renderTimeFieldBar(activeView);
 
-    document.querySelectorAll('#board-layout-switch .pill').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.boardLayout === activeView.layout);
-    });
+    const layoutBtn = $('board-layout-toggle');
+    if (layoutBtn) {
+      layoutBtn.textContent = isTable ? '卡片' : '表格';
+      layoutBtn.dataset.boardLayout = isTable ? 'card' : 'table';
+    }
 
-    const filterRow = $('board-project-filters');
-    if (filterRow) {
-      const btns = ['<button type="button" class="pill ' + (boardProjectFilter === 'all' && !boardStaleOnly ? 'active' : '') + '" data-proj-filter="all">全部專案</button>'];
-      if (staleWaitingCount > 0) {
-        btns.push('<button type="button" class="pill pill-alert ' + (boardStaleOnly ? 'active' : '') + '" id="board-stale-filter-btn">久候 (' + staleWaitingCount + ')</button>');
-      }
-      projects.forEach((p) => {
-        btns.push('<button type="button" class="pill ' + (!boardStaleOnly && boardProjectFilter === p ? 'active' : '') + '" data-proj-filter="' + esc(p) + '">' + esc(p) + '</button>');
-      });
-      const filterDesc = describeViewFilters(activeView);
-      if (filterDesc) {
-        btns.push('<span class="view-filter-badge">視角條件：' + esc(filterDesc) + '</span>');
-      }
-      filterRow.innerHTML = btns.join('');
+    const projSel = $('board-project-select');
+    if (projSel) {
+      projSel.innerHTML = '<option value="all">全部專案</option>' +
+        projects.map((p) => '<option value="' + esc(p) + '">' + esc(p) + '</option>').join('');
+      projSel.value = boardProjectFilter;
     }
 
     const filtered = applyViewFilters(getFilteredTasks(), activeView);
@@ -1489,7 +1618,7 @@
     if (batchAiBtn) {
       if (todoVisible.length > 0) {
         batchAiBtn.hidden = false;
-        batchAiBtn.textContent = '批次交給 AI (' + todoVisible.length + ')';
+        batchAiBtn.textContent = '批次 (' + todoVisible.length + ')';
       } else {
         batchAiBtn.hidden = true;
       }
@@ -2830,9 +2959,17 @@
     if (lineTokenEl) lineTokenEl.value = state.settings.lineGasToken || '';
     const verTag = $('app-version-tag');
     if (verTag) verTag.textContent = APP_VERSION;
+    const claudeTag = $('claude-acc-tag');
+    if (claudeTag) claudeTag.textContent = isClaudeMode() ? 'Claude' : '自動';
+    const themeBtn = $('settings-theme-btn');
+    if (themeBtn) {
+      const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+      themeBtn.textContent = isLight ? '切換深色' : '切換淺色';
+    }
     updateFolderSyncUI();
     updateLineSyncUI();
     updateCloudSyncUI();
+    updateSyncStatusButtonUI();
     updateStorageMeter();
   }
 
@@ -2943,7 +3080,7 @@
     updateTaskModalClosureHint();
   }
 
-  function openTaskModal(taskId, focusFieldId) {
+  function openTaskModal(taskId, focusFieldId, opts) {
     updateProjectDatalist();
     if (!taskId) {
       populateTaskModal({
@@ -2958,7 +3095,7 @@
       if (!task) return;
       populateTaskModal(task);
     }
-    openOverlay('task-modal');
+    openOverlay('task-modal', opts);
     if (focusFieldId) {
       setTimeout(() => {
         const target = $(focusFieldId);
@@ -3026,6 +3163,14 @@
         completedAt: newStatus === 'done' ? S.todayStr() : ''
       }, payload);
       state.tasks.unshift(newTask);
+      if (pendingTaskFromLogId) {
+        const srcLog = (state.workLogs || []).find((x) => x && x.id === pendingTaskFromLogId);
+        if (srcLog) {
+          srcLog.linkedTaskId = newTask.id;
+          srcLog.updatedAt = new Date().toISOString();
+        }
+        pendingTaskFromLogId = '';
+      }
       if (newStatus === 'ai_working') shouldTriggerAI = newTask.id;
       showToast('已新增任務', 'success');
     }
@@ -3034,10 +3179,6 @@
     closeOverlay('task-modal');
     renderBoard();
     renderToday();
-    renderReportClosureBanner();
-    if (activeTab === 'report' && getReportMode() === 'review') {
-      renderReviewStats(S.buildReviewSummary(state, state.reportDraft.reviewRange || 'quarter'));
-    }
 
     if (becameDoneTask) {
       setTimeout(() => openSettleModal(becameDoneTask), 120);
@@ -3136,16 +3277,16 @@
     if (info.isSop) {
       body.innerHTML =
         '<div class="sop-step">' +
-          '<h3>步驟 1：丟進萬用投遞箱</h3>' +
-          '<p>現場進度或備忘直接按「記日誌」，一字不改歸檔到原稿日誌（logs/YYYY-MM.md）；需要抽出待辦就按「AI 整理」，同時留原稿並產生提案卡。</p>' +
+          '<h3>1. 秒記不遺漏（今日）</h3>' +
+          '<p>收到訊息直接打字、語音或貼截圖，按「記錄」立即存好並高亮在下方。需要轉成待辦時點「轉任務」即可。</p>' +
         '</div>' +
         '<div class="sop-step">' +
-          '<h3>步驟 2：切換視角與人機看板</h3>' +
-          '<p>可切換「依狀態 / 輕重緩急 / 依時間（到期、更新、建立、完成）/ 依專案 / 依閉環 / 依對象」與右上角「卡片 / 表格」。點「+」自由新增篩選視角、點「管理」刪除或還原預設；在四象限或表格點「★」可一鍵切換重要度。點「批次交給 AI」可一次勾選多張待處理任務合併派工。</p>' +
+          '<h3>2. 找紀錄與看進度（🔍 ＋ 看板）</h3>' +
+          '<p>忘記記在哪就點頂部「🔍」一次搜任務與日誌；點「‹ 今天 ›」直接翻看前幾天紀錄。看板收斂為 2 排工具列，進階視角在「更多 ▾」。</p>' +
         '</div>' +
         '<div class="sop-step">' +
-          '<h3>步驟 3：下班一鍵出日報／週報</h3>' +
-          '<p>到「報告」分頁點「今日日報 → 產生日報」直接按「傳到 LINE」貼公司群；開週會則切換「例會週報」或開「提詞模式」。</p>' +
+          '<h3>3. 出日報與交給 Claude Code</h3>' +
+          '<p>下班點「日報」預覽後一鍵複製或傳 LINE；深度週報與考核統一交給 Claude Code（指令在「設定 → Claude 協作」一鍵複製）。</p>' +
         '</div>';
     } else {
       body.innerHTML = '<ul class="help-list">' + info.items.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>';
@@ -3184,11 +3325,16 @@
 
     recognition.onstart = () => {
       isRecording = true;
-      btn.classList.add('btn-recording');
-      btn.textContent = '停止錄音';
-      statusEl.hidden = false;
-      statusEl.textContent = '正在聆聽中…（請直接口述工作進度）';
-      // Auto switch source to 口述
+      wasVoiceInput = true;
+      if (btn) {
+        btn.classList.add('recording');
+        btn.textContent = '⏹';
+        btn.title = '停止錄音';
+      }
+      if (statusEl) {
+        statusEl.hidden = false;
+        statusEl.textContent = '正在聆聽中…（請直接口述）';
+      }
       setInboxSource('口述');
     };
 
@@ -3228,10 +3374,15 @@
 
     recognition.onend = () => {
       isRecording = false;
-      btn.classList.remove('btn-recording');
-      btn.textContent = '語音輸入';
-      statusEl.hidden = true;
-      statusEl.textContent = '';
+      if (btn) {
+        btn.classList.remove('recording');
+        btn.textContent = '🎤';
+        btn.title = '語音輸入';
+      }
+      if (statusEl) {
+        statusEl.hidden = true;
+        statusEl.textContent = '';
+      }
     };
 
     try {
@@ -3349,17 +3500,12 @@
 
   function flushPendingSwReloadIfSafe() {
     if (swUpdatePending && !swReloading && !hasActiveUnsavedDraft()) {
-      swReloading = true;
-      showToast('正在套用最新版本...', 'success');
-      setTimeout(() => window.location.reload(), 250);
+      safeReloadWithBreaker('正在套用最新版本...');
     }
   }
 
   function setInboxSource(source) {
-    activeSource = source;
-    document.querySelectorAll('#inbox-source-pills .pill').forEach((p) => {
-      p.classList.toggle('active', p.dataset.source === source);
-    });
+    activeSource = source || '手動';
   }
 
   function setInboxImage(dataUrl) {
@@ -3377,21 +3523,226 @@
 
   /* ==================== Event Bindings ==================== */
   function bindEvents() {
-    // Brand home always returns to Today
+    // Brand home always returns to Today & resets date pager to today
     $('brand-home-btn').addEventListener('click', () => {
+      closeBoardPopover();
       while (overlayStack.length > 0) {
         closeOverlay(overlayStack[overlayStack.length - 1], { skipHistoryBack: true });
       }
+      selectedLogDate = S.todayStr();
+      recordToSelectedDate = false;
       switchTab('today');
     });
 
-    const themeToggleBtn = $('theme-toggle-btn');
-    if (themeToggleBtn) {
-      themeToggleBtn.addEventListener('click', () => {
+    const settingsThemeBtn = $('settings-theme-btn');
+    if (settingsThemeBtn) {
+      settingsThemeBtn.addEventListener('click', () => {
         const current = document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark';
         const next = current === 'light' ? 'dark' : 'light';
         applyTheme(next, { save: true });
         showToast(next === 'light' ? '已切換為淺色模式' : '已切換為深色模式');
+      });
+    }
+
+    // Header 3 icons: Sync Status, Global Search, SOP
+    const syncStatusBtn = $('sync-status-btn');
+    if (syncStatusBtn) {
+      syncStatusBtn.addEventListener('click', () => {
+        const folderSt = FS ? FS.getStatus() : { permissionState: 'disconnected' };
+        if (!isOnline || cloudSyncUiState === 'error' || folderSt.permissionState === 'needs_permission') {
+          openSyncStatusModal();
+        } else {
+          syncAll({ trigger: 'manual', silent: false });
+        }
+      });
+    }
+    const globalSearchBtn = $('global-search-btn');
+    if (globalSearchBtn) {
+      globalSearchBtn.addEventListener('click', openGlobalSearchModal);
+    }
+    const syncModalRunBtn = $('sync-modal-run-btn');
+    if (syncModalRunBtn) {
+      syncModalRunBtn.addEventListener('click', () => {
+        closeOverlay('sync-status-modal');
+        syncAll({ trigger: 'manual', silent: false });
+      });
+    }
+    const syncModalReconnectBtn = $('sync-modal-reconnect-btn');
+    if (syncModalReconnectBtn) {
+      syncModalReconnectBtn.addEventListener('click', async () => {
+        closeOverlay('sync-status-modal');
+        await handleReconnectFolder();
+      });
+    }
+    const settingsSyncAllBtn = $('settings-sync-all-btn');
+    if (settingsSyncAllBtn) {
+      settingsSyncAllBtn.addEventListener('click', () => syncAll({ trigger: 'manual', silent: false }));
+    }
+
+    // Focus bar toggle
+    const focusBarToggle = $('focus-bar-toggle');
+    if (focusBarToggle) {
+      focusBarToggle.addEventListener('click', () => {
+        focusDrawerOpen = !focusDrawerOpen;
+        renderTodayFocus();
+      });
+    }
+
+    // Global Search modal controls
+    const gSearchInput = $('global-search-input');
+    if (gSearchInput) {
+      gSearchInput.addEventListener('input', () => {
+        clearTimeout(globalSearchTimer);
+        globalSearchTimer = setTimeout(renderGlobalSearchResults, 120);
+      });
+    }
+    const gSearchFilters = $('global-search-filters');
+    if (gSearchFilters) {
+      gSearchFilters.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-search-filter]');
+        if (!btn) return;
+        globalSearchFilter = btn.dataset.searchFilter || 'all';
+        gSearchFilters.querySelectorAll('.pill').forEach((p) => p.classList.toggle('active', p === btn));
+        renderGlobalSearchResults();
+      });
+    }
+
+    // Date Pager & Daily Report Modal
+    const prevDateBtn = $('worklog-date-prev');
+    if (prevDateBtn) {
+      prevDateBtn.addEventListener('click', () => {
+        selectedLogDate = shiftDateStr(selectedLogDate, -1);
+        recordToSelectedDate = false;
+        renderWorkLogs();
+      });
+    }
+    const nextDateBtn = $('worklog-date-next');
+    if (nextDateBtn) {
+      nextDateBtn.addEventListener('click', () => {
+        const next = shiftDateStr(selectedLogDate, 1);
+        const today = S.todayStr();
+        selectedLogDate = next > today ? today : next;
+        if (selectedLogDate === today) recordToSelectedDate = false;
+        renderWorkLogs();
+      });
+    }
+    const dateBtn = $('worklog-date-btn');
+    const datePicker = $('worklog-date-picker');
+    if (dateBtn && datePicker) {
+      dateBtn.addEventListener('click', () => {
+        if (typeof datePicker.showPicker === 'function') {
+          try { datePicker.showPicker(); return; } catch (err) { /* fallback */ }
+        }
+        datePicker.click();
+      });
+      datePicker.addEventListener('change', (e) => {
+        const v = e.target.value || S.todayStr();
+        const today = S.todayStr();
+        selectedLogDate = v > today ? today : v;
+        recordToSelectedDate = false;
+        renderWorkLogs();
+      });
+    }
+    const openDailyBtn = $('open-daily-report-btn');
+    if (openDailyBtn) {
+      openDailyBtn.addEventListener('click', () => openDailyReportModal(selectedLogDate));
+    }
+    const dailyModalDate = $('daily-modal-date');
+    const dailyModalText = $('daily-modal-text');
+    if (dailyModalDate && dailyModalText) {
+      dailyModalDate.addEventListener('change', (e) => {
+        const d = e.target.value || S.todayStr();
+        dailyModalText.value = S.buildDailyReportText(state, d);
+      });
+    }
+    const dailyModalRegen = $('daily-modal-regen-btn');
+    if (dailyModalRegen && dailyModalDate && dailyModalText) {
+      dailyModalRegen.addEventListener('click', () => {
+        dailyModalText.value = S.buildDailyReportText(state, dailyModalDate.value || S.todayStr());
+        showToast('已重新彙整日報', 'success');
+      });
+    }
+    const dailyModalCopy = $('daily-modal-copy-btn');
+    if (dailyModalCopy && dailyModalText) {
+      dailyModalCopy.addEventListener('click', () => {
+        copyToClipboard(dailyModalText.value, '已複製今日日報');
+      });
+    }
+    const dailyModalLine = $('daily-modal-line-btn');
+    if (dailyModalLine && dailyModalText) {
+      dailyModalLine.addEventListener('click', () => {
+        const text = dailyModalText.value;
+        switchOverlayClean('daily-report-modal', 'line-send-modal', () => {
+          openLineSendModal(text, '', { skipPush: true });
+        });
+      });
+    }
+
+    // Inbox project select & guard badges
+    const inboxProjSel = $('inbox-project-select');
+    if (inboxProjSel) {
+      inboxProjSel.addEventListener('change', (e) => {
+        activeInboxProject = e.target.value || 'auto';
+        renderInboxBadgesRow();
+        if ($('inbox-text') && $('inbox-text').value.trim()) saveInboxDraft();
+      });
+    }
+    const unlockProjBtn = $('inbox-unlock-project-btn');
+    if (unlockProjBtn) {
+      unlockProjBtn.addEventListener('click', () => {
+        activeInboxProject = 'auto';
+        renderInboxProjectPills();
+        if ($('inbox-text') && $('inbox-text').value.trim()) saveInboxDraft();
+      });
+    }
+    const dateToggleBtn = $('inbox-target-date-toggle');
+    if (dateToggleBtn) {
+      dateToggleBtn.addEventListener('click', () => {
+        recordToSelectedDate = !recordToSelectedDate;
+        renderInboxBadgesRow();
+      });
+    }
+    const backTodayBtn = $('inbox-back-today-btn');
+    if (backTodayBtn) {
+      backTodayBtn.addEventListener('click', () => {
+        selectedLogDate = S.todayStr();
+        recordToSelectedDate = false;
+        renderWorkLogs();
+      });
+    }
+
+    // Kanban More popover (pure local state, never pushState)
+    const moreViewsBtn = $('board-more-views-btn');
+    if (moreViewsBtn) {
+      moreViewsBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        boardPopoverOpen = !boardPopoverOpen;
+        const pop = $('board-more-popover');
+        if (pop) pop.hidden = !boardPopoverOpen;
+        moreViewsBtn.setAttribute('aria-expanded', boardPopoverOpen ? 'true' : 'false');
+      });
+    }
+    const boardProjSel = $('board-project-select');
+    if (boardProjSel) {
+      boardProjSel.addEventListener('change', (e) => {
+        boardStaleOnly = false;
+        boardProjectFilter = e.target.value || 'all';
+        renderBoard();
+      });
+    }
+    const boardLayoutToggle = $('board-layout-toggle');
+    if (boardLayoutToggle) {
+      boardLayoutToggle.addEventListener('click', () => {
+        const nextLayout = boardLayoutToggle.dataset.boardLayout === 'table' ? 'table' : 'card';
+        const views = typeof S.getBoardViews === 'function' ? S.getBoardViews(state) : [];
+        const target = views.find((v) => v.id === activeBoardViewId);
+        if (target && target.layout !== nextLayout) {
+          target.layout = nextLayout;
+          state.boardViews = views;
+          state.boardViewsUpdatedAt = new Date().toISOString();
+          persist();
+        }
+        renderBoard();
       });
     }
 
@@ -3403,6 +3754,88 @@
     // SOP & Help buttons
     $('open-sop-btn').addEventListener('click', () => openHelpModal('sop'));
     document.addEventListener('click', (e) => {
+      if (boardPopoverOpen && !e.target.closest('.popover-wrap')) {
+        closeBoardPopover();
+      }
+
+      const quickDoneBtn = e.target.closest('[data-quick-done]');
+      if (quickDoneBtn) {
+        e.stopPropagation();
+        const tid = quickDoneBtn.dataset.quickDone;
+        const task = (state.tasks || []).find((x) => x && x.id === tid);
+        if (task) {
+          const prevStatus = task.status;
+          const prevCompleted = task.completedAt || '';
+          const prevUpd = task.updatedAt || '';
+          scheduleUndoableAction({
+            id: 'done_' + tid,
+            label: '已完成「' + (task.title || '').slice(0, 14) + '」',
+            type: 'success',
+            applyLocal: () => {
+              task.status = 'done';
+              task.completedAt = S.todayStr();
+              task.updatedAt = new Date().toISOString();
+              renderTodayFocus();
+              renderBoard();
+              updateGlobalBadges();
+            },
+            revertLocal: () => {
+              task.status = prevStatus;
+              task.completedAt = prevCompleted;
+              task.updatedAt = prevUpd;
+              renderTodayFocus();
+              renderBoard();
+              updateGlobalBadges();
+            },
+            commitFinal: () => {
+              persist();
+            }
+          });
+        }
+        return;
+      }
+
+      const jumpDateBtn = e.target.closest('[data-jump-date]');
+      if (jumpDateBtn) {
+        selectedLogDate = jumpDateBtn.dataset.jumpDate || S.todayStr();
+        recordToSelectedDate = false;
+        renderWorkLogs();
+        return;
+      }
+
+      const searchLogBtn = e.target.closest('[data-search-open-log]');
+      if (searchLogBtn) {
+        const lid = searchLogBtn.dataset.searchOpenLog;
+        const log = (state.workLogs || []).find((x) => x && x.id === lid);
+        closeOverlay('global-search-modal');
+        if (log) {
+          selectedLogDate = log.date || S.todayStr();
+          recordToSelectedDate = false;
+          highlightedLogId = log.id;
+          switchTab('today', { keepScroll: true });
+          setTimeout(() => {
+            const el = document.querySelector('[data-log-id="' + log.id.replace(/"/g, '\\"') + '"]');
+            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }, 80);
+          setTimeout(() => {
+            if (highlightedLogId === log.id) {
+              highlightedLogId = '';
+              renderWorkLogs();
+            }
+          }, 2200);
+        }
+        return;
+      }
+
+      const searchTaskBtn = e.target.closest('[data-search-open-task]');
+      if (searchTaskBtn) {
+        const tid = searchTaskBtn.dataset.searchOpenTask;
+        switchOverlayClean('global-search-modal', 'task-modal', () => {
+          openTaskModal(tid, '', { skipPush: true });
+        });
+        return;
+      }
+
       const helpBtn = e.target.closest('[data-help]');
       if (helpBtn) {
         openHelpModal(helpBtn.dataset.help);
@@ -3436,11 +3869,29 @@
       const skipPropBtn = e.target.closest('[data-proposal-skip]');
       if (skipPropBtn) {
         const id = skipPropBtn.dataset.proposalSkip;
-        if (typeof S.recordDeletion === 'function') S.recordDeletion(state, id);
-        state.proposals = state.proposals.filter((p) => p.id !== id);
-        persist();
-        renderToday();
-        showToast('已略過提案');
+        const idx = (state.proposals || []).findIndex((p) => p && p.id === id);
+        if (idx === -1) return;
+        const backup = state.proposals[idx];
+        scheduleUndoableAction({
+          id: 'del_p_' + id,
+          label: '已略過提案',
+          applyLocal: () => {
+            state.proposals = (state.proposals || []).filter((p) => p && p.id !== id);
+            renderToday();
+            updateGlobalBadges();
+          },
+          revertLocal: () => {
+            if (!state.proposals.some((p) => p && p.id === id)) {
+              state.proposals.splice(Math.min(idx, state.proposals.length), 0, backup);
+            }
+            renderToday();
+            updateGlobalBadges();
+          },
+          commitFinal: () => {
+            if (typeof S.recordDeletion === 'function') S.recordDeletion(state, id);
+            persist();
+          }
+        });
         return;
       }
 
@@ -3522,6 +3973,7 @@
         if (boardStaleOnly) {
           mobileStatusFilter = 'waiting';
         }
+        closeBoardPopover();
         renderBoard();
         return;
       }
@@ -3546,6 +3998,7 @@
         activeBoardViewId = boardViewBtn.dataset.boardView || 'v_status';
         tableSortBy = 'default';
         tableSortDir = 'asc';
+        closeBoardPopover();
         renderBoard();
         return;
       }
@@ -3582,6 +4035,7 @@
 
       const openAddViewBtn = e.target.closest('[data-open-add-view]');
       if (openAddViewBtn) {
+        closeBoardPopover();
         const projSel = $('view-filter-project');
         if (projSel) {
           const allProj = S.getProjects(state);
@@ -3669,6 +4123,7 @@
 
       const resetViewsBtn = e.target.closest('[data-reset-views]');
       if (resetViewsBtn) {
+        closeBoardPopover();
         state.boardViews = S.DEFAULT_BOARD_VIEWS.map((v) => Object.assign({}, v, { filters: Object.assign({}, v.filters) }));
         state.boardViewsUpdatedAt = new Date().toISOString();
         activeBoardViewId = 'v_status';
@@ -3728,7 +4183,6 @@
         const current = typeof S.getLogTags === 'function' ? S.getLogTags(state) : [];
         state.customTags = current.filter((t) => t !== targetTag);
         state.customTagsUpdatedAt = new Date().toISOString();
-        if (worklogFilter === '#' + targetTag) worklogFilter = 'today';
         persist();
         renderInboxTagChips();
         renderWorkLogs();
@@ -3777,12 +4231,6 @@
         return;
       }
 
-      const refineBtn = e.target.closest('[data-refine-block]');
-      if (refineBtn) {
-        handleRefineReportBlock(refineBtn.dataset.refineBlock, refineBtn.dataset.refineAction, refineBtn);
-        return;
-      }
-
       const tagChipBtn = e.target.closest('[data-insert-tag]');
       if (tagChipBtn) {
         const tag = tagChipBtn.dataset.insertTag;
@@ -3799,20 +4247,6 @@
         return;
       }
 
-      const wlFilterBtn = e.target.closest('[data-worklog-filter]');
-      if (wlFilterBtn) {
-        worklogFilter = wlFilterBtn.dataset.worklogFilter || 'today';
-        worklogShowAll = false;
-        renderWorkLogs();
-        return;
-      }
-
-      if (e.target && e.target.id === 'worklogs-show-all-btn') {
-        worklogShowAll = true;
-        renderWorkLogs();
-        return;
-      }
-
       const logEditBtn = e.target.closest('[data-log-edit]');
       if (logEditBtn) {
         openWorkLogEditModal(logEditBtn.dataset.logEdit);
@@ -3821,37 +4255,34 @@
 
       const logToTaskBtn = e.target.closest('[data-log-to-task]');
       if (logToTaskBtn) {
-        const log = (state.workLogs || []).find((x) => x.id === logToTaskBtn.dataset.logToTask);
-        if (log) {
-          $('inbox-text').value = log.text || '';
-          setInboxSource(log.source || '手動');
-          if (log.imageDataUrl) setInboxImage(log.imageDataUrl);
-          saveInboxDraft();
-          skipNextAutoLog = true;
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-          setTimeout(() => $('inbox-parse-btn').click(), 80);
-        }
+        openTaskModalFromLog(logToTaskBtn.dataset.logToTask);
         return;
       }
 
       const logDelBtn = e.target.closest('[data-log-delete]');
       if (logDelBtn) {
         const id = logDelBtn.dataset.logDelete;
-        if (typeof S.recordDeletion === 'function') S.recordDeletion(state, id);
-        state.workLogs = (state.workLogs || []).filter((x) => x.id !== id);
-        persist();
-        renderWorkLogs();
-        showToast('已刪除原稿紀錄');
-        return;
-      }
-
-      const reportModeBtn = e.target.closest('[data-report-mode]');
-      if (reportModeBtn) {
-        const rawMode = reportModeBtn.dataset.reportMode;
-        const nextMode = (rawMode === 'weekly' || rawMode === 'review') ? rawMode : 'daily';
-        state.reportDraft.mode = nextMode;
-        persist();
-        renderReport();
+        const idx = (state.workLogs || []).findIndex((x) => x && x.id === id);
+        if (idx === -1) return;
+        const backup = state.workLogs[idx];
+        scheduleUndoableAction({
+          id: 'del_log_' + id,
+          label: '已刪除紀錄',
+          applyLocal: () => {
+            state.workLogs = (state.workLogs || []).filter((x) => x && x.id !== id);
+            renderWorkLogs();
+          },
+          revertLocal: () => {
+            if (!state.workLogs.some((x) => x && x.id === id)) {
+              state.workLogs.splice(Math.min(idx, state.workLogs.length), 0, backup);
+            }
+            renderWorkLogs();
+          },
+          commitFinal: () => {
+            if (typeof S.recordDeletion === 'function') S.recordDeletion(state, id);
+            persist();
+          }
+        });
         return;
       }
     });
@@ -3876,21 +4307,7 @@
       if (src) openLightbox(src);
     });
 
-    // Briefing refresh
-    $('refresh-briefing-btn').addEventListener('click', () => {
-      renderBriefing();
-      showToast('已更新每日簡報', 'success');
-    });
-
-    // Inbox controls
-    $('inbox-source-pills').addEventListener('click', (e) => {
-      const btn = e.target.closest('.pill');
-      if (btn) {
-        setInboxSource(btn.dataset.source);
-        if ($('inbox-text') && $('inbox-text').value.trim()) saveInboxDraft();
-      }
-    });
-
+    // Inbox controls (no source pills in V3.0.0)
     $('inbox-image-btn').addEventListener('click', () => $('inbox-file-input').click());
     $('inbox-file-input').addEventListener('change', async (e) => {
       const file = e.target.files && e.target.files[0];
@@ -3898,7 +4315,7 @@
       try {
         const compressed = await compressImageFile(file);
         setInboxImage(compressed);
-        showToast('已附加截圖，點「AI 整理」即可建檔', 'success');
+        showToast('已附加截圖，按「記錄」立即存檔', 'success');
       } catch (err) {
         showToast(err.message, 'error');
       }
@@ -3988,28 +4405,13 @@
       });
     }
 
-    const wlSearchEl = $('worklogs-search');
-    if (wlSearchEl) {
-      wlSearchEl.addEventListener('input', (e) => {
-        worklogSearch = e.target.value;
-        worklogShowAll = false;
-        renderWorkLogs();
-      });
-    }
-
     const inboxTextEl = $('inbox-text');
     if (inboxTextEl) {
       inboxTextEl.addEventListener('input', () => saveInboxDraft());
       inboxTextEl.addEventListener('keydown', (e) => {
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
           e.preventDefault();
-          if (e.shiftKey) {
-            const parseBtn = $('inbox-parse-btn');
-            if (parseBtn && !parseBtn.disabled) parseBtn.click();
-          } else {
-            const logBtn = $('inbox-log-btn');
-            if (logBtn) logBtn.click();
-          }
+          handleSmartRecord();
         }
       });
     }
@@ -4052,90 +4454,12 @@
       });
     }
 
-    const inboxLogBtn = $('inbox-log-btn');
-    if (inboxLogBtn) {
-      inboxLogBtn.addEventListener('click', () => {
-        const text = $('inbox-text').value.trim();
-        if (!text && !pendingInboxImage) {
-          showToast('請先輸入工作進度或貼上截圖', 'error');
-          $('inbox-text').focus();
-          return;
-        }
-        const addedTags = autoRegisterTagsFromText(text);
-        appendWorkLog({
-          text,
-          source: activeSource,
-          imageDataUrl: pendingInboxImage
-        });
-        persist();
-        $('inbox-text').value = '';
-        clearInboxDraft();
-        setInboxImage('');
-        renderToday();
-        const tagNote = addedTags.length ? '（新增標籤 #' + addedTags.join(' #') + '）' : '';
-        showToast((FS && FS.isConnected() ? '已存入原稿日誌（同步歸檔 logs/）' : '已存入原稿日誌') + tagNote, 'success');
-        flushPendingSwReloadIfSafe();
-      });
+    const recordBtn = $('inbox-record-btn');
+    if (recordBtn) {
+      recordBtn.addEventListener('click', handleSmartRecord);
     }
 
-    $('inbox-parse-btn').addEventListener('click', async () => {
-      const text = $('inbox-text').value.trim();
-      if (!text && !pendingInboxImage) {
-        showToast('請先貼上訊息、截圖或口述內容', 'error');
-        $('inbox-text').focus();
-        return;
-      }
-      const btn = $('inbox-parse-btn');
-      btn.disabled = true;
-      btn.textContent = '整理中…';
-
-      const addedTags = autoRegisterTagsFromText(text);
-      if (!skipNextAutoLog) {
-        appendWorkLog({
-          text,
-          source: activeSource,
-          imageDataUrl: pendingInboxImage
-        });
-      }
-      skipNextAutoLog = false;
-
-      const parsed = await AI.parseInboxInput({
-        text,
-        source: activeSource,
-        imageDataUrl: pendingInboxImage,
-        tasks: state.tasks,
-        playbook: state.playbook,
-        settings: state.settings
-      });
-
-      const proposal = Object.assign({
-        id: S.genId('p'),
-        createdAt: new Date().toISOString()
-      }, parsed);
-
-      state.proposals.unshift(proposal);
-      persist();
-      $('inbox-text').value = '';
-      clearInboxDraft();
-      setInboxImage('');
-      btn.disabled = false;
-      btn.textContent = 'AI 整理';
-      renderToday();
-
-      if (parsed.fallbackReason) {
-        showToast('雲端 AI 異常，已用內建引擎產生提案（原稿已保留）', 'error');
-      } else {
-        const tagNote = addedTags.length ? '（新增標籤 #' + addedTags.join(' #') + '）' : '';
-        showToast('已產生 AI 提案卡並保留原稿日誌！' + tagNote, 'success');
-      }
-      flushPendingSwReloadIfSafe();
-    });
-
     // Board controls
-    $('board-search').addEventListener('input', (e) => {
-      boardSearch = e.target.value;
-      renderBoard();
-    });
     $('add-task-btn').addEventListener('click', () => openTaskModal(''));
     const batchAiBtn = $('batch-ai-btn');
     if (batchAiBtn) batchAiBtn.addEventListener('click', openBatchAiModal);
@@ -4286,13 +4610,32 @@
     $('task-delete-btn').addEventListener('click', () => {
       const id = $('task-id').value;
       if (!id) return;
-      if (typeof S.recordDeletion === 'function') S.recordDeletion(state, id);
-      state.tasks = state.tasks.filter((t) => t.id !== id);
-      persist();
+      const idx = (state.tasks || []).findIndex((t) => t && t.id === id);
+      if (idx === -1) return;
+      const backup = state.tasks[idx];
       closeOverlay('task-modal');
-      renderBoard();
-      renderToday();
-      showToast('已刪除任務');
+      scheduleUndoableAction({
+        id: 'del_t_' + id,
+        label: '已刪除任務「' + (backup.title || '').slice(0, 14) + '」',
+        applyLocal: () => {
+          state.tasks = (state.tasks || []).filter((t) => t && t.id !== id);
+          renderBoard();
+          renderToday();
+          updateGlobalBadges();
+        },
+        revertLocal: () => {
+          if (!state.tasks.some((t) => t && t.id === id)) {
+            state.tasks.splice(Math.min(idx, state.tasks.length), 0, backup);
+          }
+          renderBoard();
+          renderToday();
+          updateGlobalBadges();
+        },
+        commitFinal: () => {
+          if (typeof S.recordDeletion === 'function') S.recordDeletion(state, id);
+          persist();
+        }
+      });
     });
     $('task-run-ai-btn').addEventListener('click', () => {
       const id = $('task-id').value;
@@ -4346,168 +4689,6 @@
       closeOverlay('settle-modal');
     });
 
-    // Report controls
-    const closureToggleBtn = $('report-closure-toggle-btn');
-    if (closureToggleBtn) {
-      closureToggleBtn.addEventListener('click', () => {
-        reportClosureCollapsed = !reportClosureCollapsed;
-        renderReportClosureBanner();
-      });
-    }
-    const dailyTextEl = $('daily-report-text');
-    if (dailyTextEl) {
-      dailyTextEl.addEventListener('input', (e) => {
-        state.reportDraft.dailyText = e.target.value;
-        state.reportDraft.updatedAt = new Date().toISOString();
-        persist();
-      });
-    }
-    const dailyDateEl = $('daily-report-date');
-    if (dailyDateEl) {
-      dailyDateEl.addEventListener('change', (e) => {
-        const nextDate = e.target.value || S.todayStr();
-        state.reportDraft.dailyDate = nextDate;
-        state.reportDraft.dailyText = S.buildDailyReportText(state, nextDate);
-        state.reportDraft.updatedAt = new Date().toISOString();
-        persist();
-        if (dailyTextEl) dailyTextEl.value = state.reportDraft.dailyText;
-      });
-    }
-    const genDailyBtn = $('generate-daily-btn');
-    if (genDailyBtn) {
-      genDailyBtn.addEventListener('click', () => {
-        const dateStr = (dailyDateEl && dailyDateEl.value) || state.reportDraft.dailyDate || S.todayStr();
-        const text = S.buildDailyReportText(state, dateStr);
-        state.reportDraft.dailyDate = dateStr;
-        state.reportDraft.dailyText = text;
-        state.reportDraft.updatedAt = new Date().toISOString();
-        persist();
-        if (dailyTextEl) dailyTextEl.value = text;
-        showToast('已依原稿日誌彙整今日日報', 'success');
-      });
-    }
-
-    const reviewTextEl = $('review-report-text');
-    if (reviewTextEl) {
-      reviewTextEl.addEventListener('input', (e) => {
-        state.reportDraft.reviewText = e.target.value;
-        state.reportDraft.updatedAt = new Date().toISOString();
-        persist();
-      });
-    }
-    const reviewRangeEl = $('review-range');
-    if (reviewRangeEl) {
-      reviewRangeEl.addEventListener('change', (e) => {
-        const nextRange = e.target.value || 'quarter';
-        state.reportDraft.reviewRange = nextRange;
-        const summary = S.buildReviewSummary(state, nextRange);
-        state.reportDraft.reviewText = summary.text;
-        state.reportDraft.updatedAt = new Date().toISOString();
-        persist();
-        renderReviewStats(summary);
-        if (reviewTextEl) reviewTextEl.value = summary.text;
-      });
-    }
-    const genReviewBtn = $('generate-review-btn');
-    if (genReviewBtn) {
-      genReviewBtn.addEventListener('click', () => {
-        const rKey = (reviewRangeEl && reviewRangeEl.value) || state.reportDraft.reviewRange || 'quarter';
-        const summary = S.buildReviewSummary(state, rKey);
-        state.reportDraft.reviewRange = rKey;
-        state.reportDraft.reviewText = summary.text;
-        state.reportDraft.updatedAt = new Date().toISOString();
-        persist();
-        renderReviewStats(summary);
-        if (reviewTextEl) reviewTextEl.value = summary.text;
-        showToast('已彙整考核回顧與防呆素材', 'success');
-      });
-    }
-
-    ['done', 'inProgress', 'blocked', 'nextWeek'].forEach((key) => {
-      $('report-' + key).addEventListener('input', (e) => {
-        state.reportDraft[key] = e.target.value;
-        state.reportDraft.updatedAt = new Date().toISOString();
-        persist();
-      });
-    });
-
-    $('report-range').addEventListener('change', (e) => {
-      state.reportDraft.range = e.target.value;
-      persist();
-    });
-    $('report-project').addEventListener('change', (e) => {
-      state.reportDraft.project = e.target.value;
-      persist();
-      renderReportClosureBanner();
-    });
-
-    $('generate-report-btn').addEventListener('click', async () => {
-      const btn = $('generate-report-btn');
-      btn.disabled = true;
-      btn.textContent = '產生中…';
-      const generated = await AI.generateMeetingReport(state, {
-        range: $('report-range').value,
-        project: $('report-project').value
-      });
-      state.reportDraft.done = generated.done;
-      state.reportDraft.inProgress = generated.inProgress;
-      state.reportDraft.blocked = generated.blocked;
-      state.reportDraft.nextWeek = generated.nextWeek;
-      state.reportDraft.range = $('report-range').value;
-      state.reportDraft.project = $('report-project').value;
-      state.reportDraft.updatedAt = new Date().toISOString();
-      persist();
-      $('report-done').value = generated.done;
-      $('report-inProgress').value = generated.inProgress;
-      $('report-blocked').value = generated.blocked;
-      $('report-nextWeek').value = generated.nextWeek;
-      btn.disabled = false;
-      btn.textContent = '產生報告';
-      showToast(generated.fallbackReason ? '已改用內建引擎彙整報告' : '已彙整最新例會報告', generated.fallbackReason ? 'error' : 'success');
-    });
-
-    $('copy-report-text-btn').addEventListener('click', () => {
-      const m = getReportMode();
-      const msg = m === 'daily' ? '已複製今日日報' : (m === 'review' ? '已複製考核回顧素材' : '已複製純文字例會報告');
-      copyToClipboard(getPlainReportText(), msg);
-    });
-
-    $('copy-report-ai-btn').addEventListener('click', () => {
-      const m = getReportMode();
-      if (m === 'daily') {
-        const dateStr = (state.reportDraft && state.reportDraft.dailyDate) || S.todayStr();
-        copyToClipboard(
-          S.buildDailyReportContextPack(state, dateStr),
-          '已複製今日日報脈絡包，可貼給 AI'
-        );
-      } else if (m === 'review') {
-        const rKey = (state.reportDraft && state.reportDraft.reviewRange) || 'quarter';
-        copyToClipboard(
-          S.buildReviewContextPack(state, rKey),
-          '已複製考核回顧脈絡包，可貼給 Claude Code'
-        );
-      } else {
-        copyToClipboard(
-          S.buildReportContextPack(state, $('report-project').value),
-          '已複製報告脈絡包，可直接貼給 AI'
-        );
-      }
-    });
-
-    $('open-teleprompter-btn').addEventListener('click', () => {
-      renderTeleprompter();
-      openOverlay('teleprompter-overlay');
-    });
-    $('tp-close-btn').addEventListener('click', () => closeOverlay('teleprompter-overlay'));
-    $('tp-smaller-btn').addEventListener('click', () => {
-      teleprompterFontRem = Math.max(1.1, +(teleprompterFontRem - 0.15).toFixed(2));
-      $('teleprompter-content').style.fontSize = teleprompterFontRem + 'rem';
-    });
-    $('tp-larger-btn').addEventListener('click', () => {
-      teleprompterFontRem = Math.min(2.6, +(teleprompterFontRem + 0.15).toFixed(2));
-      $('teleprompter-content').style.fontSize = teleprompterFontRem + 'rem';
-    });
-
     // Settings: Playbook
     $('playbook-add-btn').addEventListener('click', addPlaybookRule);
     $('playbook-new-input').addEventListener('keydown', (e) => {
@@ -4515,17 +4696,6 @@
     });
 
     // Folder Sync controls
-    $('folder-status-btn').addEventListener('click', () => {
-      if (!FS) return;
-      const st = FS.getStatus();
-      if (st.permissionState === 'connected') {
-        handleSyncFolder(false);
-      } else if (st.permissionState === 'needs_permission') {
-        handleReconnectFolder();
-      } else {
-        handleConnectFolder();
-      }
-    });
     $('folder-connect-btn').addEventListener('click', () => {
       if (!FS) return;
       const st = FS.getStatus();
@@ -4535,15 +4705,8 @@
         handleConnectFolder();
       }
     });
-    $('folder-sync-btn').addEventListener('click', () => handleSyncFolder(false));
-    $('inbox-sync-folder-btn').addEventListener('click', () => handleSyncFolder(false));
-    $('inbox-pull-line-btn').addEventListener('click', () => handlePullLine(false));
-    $('settings-pull-line-btn').addEventListener('click', () => handlePullLine(false));
     $('inbox-send-line-btn').addEventListener('click', () => {
       openLineSendModal(($('inbox-text').value || '').trim(), pendingInboxImage);
-    });
-    $('report-send-line-btn').addEventListener('click', () => {
-      openLineSendModal(getPlainReportText(), '');
     });
     $('settings-send-line-btn').addEventListener('click', () => {
       openLineSendModal('', '');
@@ -4685,7 +4848,14 @@
     if (weeklyBtn) {
       weeklyBtn.addEventListener('click', () => {
         if (!FS || typeof FS.getClaudeWeeklyConsolidationPrompt !== 'function') return;
-        copyToClipboard(FS.getClaudeWeeklyConsolidationPrompt(), '已複製週收斂指令，請貼給公司 Claude Code');
+        copyToClipboard(FS.getClaudeWeeklyConsolidationPrompt(), '已複製週報指令，請貼給公司 Claude Code');
+      });
+    }
+    const reviewBtn = $('folder-copy-review-btn');
+    if (reviewBtn) {
+      reviewBtn.addEventListener('click', () => {
+        if (!FS || typeof FS.getClaudeReviewPrompt !== 'function') return;
+        copyToClipboard(FS.getClaudeReviewPrompt(), '已複製考核指令，請貼給公司 Claude Code');
       });
     }
     $('folder-disconnect-btn').addEventListener('click', async () => {
@@ -4795,7 +4965,6 @@
           state = S.importJSON(String(reader.result));
           renderToday();
           renderBoard();
-          renderReport();
           renderSettings();
           showToast('已匯入備份資料！', 'success');
         } catch (err) {
@@ -4818,10 +4987,9 @@
       applyTheme(currentTheme, { save: true });
       boardProjectFilter = 'all';
       boardSearch = '';
-      $('board-search').value = '';
+      selectedLogDate = S.todayStr();
       renderToday();
       renderBoard();
-      renderReport();
       renderSettings();
       showToast('已重置為示範資料', 'success');
     });
@@ -4829,21 +4997,30 @@
     const clearDataBtn = $('clear-data-btn');
     if (clearDataBtn) {
       clearDataBtn.addEventListener('click', () => {
-        if (!window.confirm('確定要清空本機所有任務、提案與原稿日誌嗎？（GAS 設定、暗號與深淺色偏好會保留）')) {
+        if (!window.confirm('確定要清空本機所有任務、提案與原稿日誌嗎？（GAS 設定、暗號與深淺色偏好會保留，且會同步清空雲端）')) {
           return;
         }
+        flushPendingUndos();
+        const prevDeleted = Object.assign({}, state.deletedIds || {});
+        const nowIso = new Date().toISOString();
+        ['tasks', 'proposals', 'workLogs'].forEach((key) => {
+          (state[key] || []).forEach((item) => {
+            if (item && item.id) prevDeleted[String(item.id)] = nowIso;
+          });
+        });
         state = S.createEmptyState(state.settings);
+        state.deletedIds = prevDeleted;
         S.saveState(state);
         boardProjectFilter = 'all';
         boardStaleOnly = false;
         boardSearch = '';
-        if ($('board-search')) $('board-search').value = '';
+        selectedLogDate = S.todayStr();
+        persist();
         renderToday();
         renderBoard();
-        renderReport();
         renderSettings();
         updateGlobalBadges();
-        showToast('已清空本機資料（設定已保留）', 'success');
+        showToast('已清空資料（設定已保留）', 'success');
       });
     }
 
@@ -4879,9 +5056,37 @@
       });
     }
 
+    // Online/offline listeners & Android soft keyboard avoidance
+    window.addEventListener('online', () => {
+      isOnline = true;
+      updateSyncStatusButtonUI();
+      showToast('網路已恢復，正在自動同步…', 'success');
+      syncAll({ trigger: 'online', silent: true });
+    });
+    window.addEventListener('offline', () => {
+      isOnline = false;
+      updateSyncStatusButtonUI();
+      showToast('目前離線，紀錄會先安全存在本機');
+    });
+
+    const updateKeyboardOpenState = () => {
+      const active = document.activeElement;
+      const isText = Boolean(active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA'));
+      const vv = window.visualViewport;
+      const shrunk = vv ? (vv.height < window.innerHeight * 0.78) : false;
+      const mobile = window.innerWidth <= 768;
+      document.body.classList.toggle('keyboard-open', mobile && (isText || shrunk));
+    };
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', updateKeyboardOpenState);
+    }
+    document.addEventListener('focusin', updateKeyboardOpenState);
+    document.addEventListener('focusout', () => setTimeout(updateKeyboardOpenState, 120));
+
     // Auto-detect external folder changes when returning to tab & persist unsent drafts when leaving
     window.addEventListener('focus', checkFolderUpdatesOnFocus);
     window.addEventListener('pagehide', () => {
+      flushPendingUndos();
       saveInboxDraft();
       saveWorklogEditDraft();
     });
@@ -4894,11 +5099,22 @@
       }
     });
 
-    // Popstate & ESC
+    // Popstate, Ctrl+K Global Search & ESC
     window.addEventListener('popstate', handlePopState);
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && overlayStack.length > 0) {
-        closeOverlay(overlayStack[overlayStack.length - 1]);
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        openGlobalSearchModal();
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (boardPopoverOpen) {
+          closeBoardPopover();
+          return;
+        }
+        if (overlayStack.length > 0) {
+          closeOverlay(overlayStack[overlayStack.length - 1]);
+        }
       }
     });
   }
@@ -4951,7 +5167,242 @@
     }
   }
 
-  function openLineSendModal(initialText, initialImageDataUrl) {
+  /* ==================== V3.0.0 Smart Record, Search, Daily Modal & Sync Status ==================== */
+  function shiftDateStr(dateStr, deltaDays) {
+    const parts = String(dateStr || S.todayStr()).split('-').map(Number);
+    const d = parts.length === 3 ? new Date(parts[0], parts[1] - 1, parts[2]) : new Date();
+    d.setDate(d.getDate() + deltaDays);
+    return S.toLocalDateStr(d);
+  }
+
+  function handleSmartRecord() {
+    const ta = $('inbox-text');
+    const text = ta ? ta.value.trim() : '';
+    if (!text && !pendingInboxImage) {
+      showToast('請先輸入內容或貼上截圖', 'error');
+      if (ta) ta.focus();
+      return;
+    }
+    const targetDate = (recordToSelectedDate && selectedLogDate) ? selectedLogDate : S.todayStr();
+    const addedTags = autoRegisterTagsFromText(text);
+    const src = wasVoiceInput ? '口述' : '手動';
+    const log = appendWorkLog({
+      date: targetDate,
+      text,
+      source: src,
+      imageDataUrl: pendingInboxImage
+    });
+    wasVoiceInput = false;
+    activeSource = '手動';
+    if (ta) ta.value = '';
+    clearInboxDraft();
+    setInboxImage('');
+    if (log) {
+      selectedLogDate = log.date;
+      recordToSelectedDate = false;
+      highlightedLogId = log.id;
+    }
+    persist();
+    renderToday();
+    if (log) {
+      const parts = String(log.date || '').split('-');
+      const shortDate = parts.length === 3 ? Number(parts[1]) + '/' + Number(parts[2]) : log.date;
+      const tagNote = addedTags.length ? '（#' + addedTags.join(' #') + '）' : '';
+      showToast('已記到 ' + shortDate + tagNote, 'success', {
+        actionLabel: '轉任務',
+        durationMs: 4500,
+        onAction: () => openTaskModalFromLog(log.id)
+      });
+      setTimeout(() => {
+        if (highlightedLogId === log.id) {
+          highlightedLogId = '';
+          renderWorkLogs();
+        }
+      }, 2200);
+    }
+    flushPendingSwReloadIfSafe();
+  }
+
+  function openTaskModalFromLog(logId) {
+    const log = (state.workLogs || []).find((x) => x && x.id === logId);
+    if (!log) return;
+    updateProjectDatalist();
+    pendingTaskFromLogId = log.id;
+    const raw = String(log.text || '').trim();
+    const firstLine = raw.split(/\r?\n/)[0] || '待辦事項';
+    populateTaskModal({
+      id: '',
+      title: firstLine.slice(0, 32),
+      project: (log.project && log.project !== '一般紀錄') ? log.project : (S.getProjects(state)[0] || '一般工作'),
+      status: 'todo',
+      priority: /緊急|異常|漏水|故障|NG/i.test(raw) ? 'high' : 'medium',
+      dueDate: S.offsetDate(3),
+      summary: raw.slice(0, 200),
+      rawSource: '[' + (log.date || S.todayStr()) + ' ' + (log.time || '') + '] ' + raw,
+      imageDataUrl: log.imageDataUrl || ''
+    });
+    openOverlay('task-modal');
+    setTimeout(() => {
+      const titleEl = $('task-title');
+      if (titleEl) titleEl.focus();
+    }, 60);
+  }
+
+  function highlightMatch(text, terms) {
+    let html = esc(text || '');
+    terms.forEach((term) => {
+      if (!term) return;
+      const safe = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      try {
+        html = html.replace(new RegExp('(' + safe + ')', 'gi'), '<mark class="search-hl">$1</mark>');
+      } catch (err) {
+        // Ignore regex errors
+      }
+    });
+    return html;
+  }
+
+  function openGlobalSearchModal() {
+    globalSearchFilter = 'all';
+    const filters = $('global-search-filters');
+    if (filters) {
+      filters.querySelectorAll('.pill').forEach((p) => {
+        p.classList.toggle('active', p.dataset.searchFilter === 'all');
+      });
+    }
+    const input = $('global-search-input');
+    if (input) input.value = '';
+    renderGlobalSearchResults();
+    openOverlay('global-search-modal');
+    setTimeout(() => {
+      if (input) input.focus();
+    }, 60);
+  }
+
+  function renderGlobalSearchResults() {
+    const wrap = $('global-search-results');
+    const input = $('global-search-input');
+    if (!wrap) return;
+    const rawQ = input ? input.value.trim().toLowerCase() : '';
+    const terms = rawQ ? rawQ.split(/\s+/).filter(Boolean) : [];
+    const matchAll = (blob) => terms.every((t) => blob.includes(t));
+
+    const wantLogs = globalSearchFilter === 'all' || globalSearchFilter === 'logs';
+    const wantTasks = globalSearchFilter === 'all' || globalSearchFilter === 'tasks';
+
+    const matchedLogs = wantLogs
+      ? (state.workLogs || []).filter((l) => {
+          if (!l) return false;
+          if (terms.length === 0) return true;
+          const blob = [l.date, l.time, l.project, l.source, (l.tags || []).map((t) => '#' + t).join(' '), l.text].join(' ').toLowerCase();
+          return matchAll(blob);
+        }).sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))).slice(0, terms.length ? 30 : 8)
+      : [];
+
+    const matchedTasks = wantTasks
+      ? (state.tasks || []).filter((t) => {
+          if (!t) return false;
+          if (terms.length === 0) return t.status !== 'done';
+          const blob = [t.title, t.project, t.summary, t.goal, t.blocker, t.waitingOn, t.rawSource].join(' ').toLowerCase();
+          return matchAll(blob);
+        }).slice(0, terms.length ? 25 : 6)
+      : [];
+
+    const blocks = [];
+    if (wantTasks && matchedTasks.length > 0) {
+      blocks.push(
+        '<div>' +
+          '<div class="search-group-title">📋 相關任務（' + matchedTasks.length + '）</div>' +
+          matchedTasks.map((t) => {
+            const meta = S.STATUS_META[t.status] || S.STATUS_META.todo;
+            return (
+              '<button type="button" class="search-result-item" data-search-open-task="' + esc(t.id) + '">' +
+                '<div class="search-result-head">' +
+                  '<span>' + esc(t.project || '未分類') + '</span>' +
+                  '<span>' + esc(meta.label) + '</span>' +
+                '</div>' +
+                '<div class="search-result-title">' + highlightMatch(t.title, terms) + '</div>' +
+                (t.summary ? '<div class="field-note">' + highlightMatch(t.summary.slice(0, 80), terms) + '</div>' : '') +
+              '</button>'
+            );
+          }).join('') +
+        '</div>'
+      );
+    }
+    if (wantLogs && matchedLogs.length > 0) {
+      blocks.push(
+        '<div>' +
+          '<div class="search-group-title">📝 歷史紀錄（' + matchedLogs.length + '）</div>' +
+          matchedLogs.map((l) => (
+            '<button type="button" class="search-result-item" data-search-open-log="' + esc(l.id) + '">' +
+              '<div class="search-result-head">' +
+                '<span>' + esc(l.date || '') + ' ' + esc(l.time || '') + '</span>' +
+                '<span>' + esc(l.project || '一般紀錄') + '</span>' +
+              '</div>' +
+              '<div class="search-result-title">' + highlightMatch((l.text || '（圖片紀錄）').slice(0, 90), terms) + '</div>' +
+            '</button>'
+          )).join('') +
+        '</div>'
+      );
+    }
+
+    if (blocks.length === 0) {
+      wrap.innerHTML = '<div class="empty-state">找不到符合「' + esc(rawQ) + '」的任務或紀錄</div>';
+      return;
+    }
+    wrap.innerHTML = blocks.join('');
+  }
+
+  function openDailyReportModal(dateStr) {
+    const d = dateStr || S.todayStr();
+    const dateEl = $('daily-modal-date');
+    const textEl = $('daily-modal-text');
+    const lineBtn = $('daily-modal-line-btn');
+    if (dateEl) dateEl.value = d;
+    if (textEl) textEl.value = S.buildDailyReportText(state, d);
+    if (lineBtn) lineBtn.hidden = !(LS && LS.isConfigured(state.settings));
+    openOverlay('daily-report-modal');
+  }
+
+  function openSyncStatusModal() {
+    const body = $('sync-modal-body');
+    const reconBtn = $('sync-modal-reconnect-btn');
+    const folderSt = FS ? FS.getStatus() : { permissionState: 'disconnected', supported: false };
+    const lineCfg = Boolean(LS && LS.isConfigured(state.settings));
+    const cloudOn = Boolean(lineCfg && state.settings && state.settings.cloudSyncEnabled);
+
+    if (reconBtn) reconBtn.hidden = folderSt.permissionState !== 'needs_permission';
+    if (!body) return;
+
+    const row = (name, tag, tagCls, detail) =>
+      '<div class="sync-status-row">' +
+        '<div>' +
+          '<div class="sync-status-name">' + esc(name) + '</div>' +
+          '<div class="sync-status-detail">' + esc(detail) + '</div>' +
+        '</div>' +
+        '<span class="status-tag ' + tagCls + '">' + esc(tag) + '</span>' +
+      '</div>';
+
+    const fTag = folderSt.permissionState === 'connected' ? (folderHasUpdates ? '待同步' : '已連線') : (folderSt.permissionState === 'needs_permission' ? '待授權' : '未連結');
+    const fCls = folderSt.permissionState === 'connected' ? (folderHasUpdates ? 'warn' : 'live') : (folderSt.permissionState === 'needs_permission' ? 'warn' : '');
+    const lTag = !isOnline ? '離線' : (lineCfg ? (linePendingCount > 0 ? '待收 ' + linePendingCount : '正常') : '未設定');
+    const lCls = !isOnline ? '' : (linePendingCount > 0 ? 'warn' : (lineCfg ? 'live' : ''));
+    const cTag = !isOnline ? '離線' : (cloudOn ? (cloudSyncUiState === 'error' ? '異常' : '開啟') : '關閉');
+    const cCls = !isOnline ? '' : (cloudSyncUiState === 'error' ? 'warn' : (cloudOn ? 'live' : ''));
+    const wlAt = state.settings && state.settings.workLogLastModified ? formatSyncTime(state.settings.workLogLastModified) : '';
+
+    body.innerHTML =
+      row('網路狀態', isOnline ? '連線中' : '離線中', isOnline ? 'live' : 'warn', isOnline ? '可即時跨裝置同步' : '紀錄安全保存在本機，恢復連線後自動補推') +
+      row('OneDrive / Claude Code', fTag, fCls, folderSt.folderName ? '資料夾：' + folderSt.folderName + (folderSt.lastSyncAt ? ' · ' + formatSyncTime(folderSt.lastSyncAt) : '') : '手機端透過雲端同步與電腦互通') +
+      row('跨裝置雲端同步', cTag, cCls, cloudOn ? ('版本 #' + Number(state.settings.cloudSyncRev || 0) + (state.settings.cloudSyncAt ? ' · ' + formatSyncTime(state.settings.cloudSyncAt) : '')) : '可於設定 → 同步與連線開啟') +
+      row('mco/work log（單向）', lineCfg ? '自動' : '未設定', lineCfg ? 'live' : '', wlAt ? '上次檔案異動 ' + wlAt : '使用者維護，單向匯入 MCO') +
+      row('LINE 收件橋接', lTag, lCls, lineCfg ? (linePendingCount > 0 ? '有 ' + linePendingCount + ' 則新訊息待收' : '無待收訊息（取後即焚）') : '可於設定 → 同步與連線設定') +
+      (lastSyncReport && lastSyncReport.at ? '<div class="field-note" style="margin-top:10px;">上次執行：' + esc(formatSyncTime(lastSyncReport.at)) + ' — ' + esc(lastSyncReport.summary) + '</div>' : '');
+
+    openOverlay('sync-status-modal');
+  }
+
+  function openLineSendModal(initialText, initialImageDataUrl, opts) {
     if (!LS || !LS.isConfigured(state.settings)) {
       showToast('請先到「設定 → LINE 收件橋接」完成設定', 'error');
       return;
@@ -4962,7 +5413,7 @@
     if (ta) ta.value = text;
     if (counter) counter.textContent = text.length + ' / 4500';
     setLineSendImage(initialImageDataUrl || '');
-    openOverlay('line-send-modal');
+    openOverlay('line-send-modal', opts);
     setTimeout(() => {
       if (ta) ta.focus();
     }, 60);
@@ -5026,6 +5477,8 @@
         if (!isSilent) showToast(res.message || '收取 LINE 訊息失敗', 'error');
         return;
       }
+      await syncAll({ trigger: isSilent ? 'auto' : 'manual', silent: isSilent });
+      return;
       const items = res.items || [];
       if (items.length === 0) {
         linePendingCount = 0;
@@ -5167,19 +5620,373 @@
     });
   }
 
+  /* ==================== Unified 5-Stage syncAll() Pipeline (V3.0.0) ==================== */
+  async function writeOneDriveWithCAS(maxRetries) {
+    if (!FS || !FS.isConnected()) return { ok: false, skipped: true };
+    let retries = typeof maxRetries === 'number' ? maxRetries : 2;
+    let mergedExternal = false;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      const res = await FS.writeStateToFolder(state);
+      if (res && res.ok) {
+        folderHasUpdates = false;
+        return { ok: true, mergedExternal };
+      }
+      if (res && res.conflict && attempt < retries) {
+        const diskRes = await FS.syncFromFolder(state, buildInboxProposalFromFile);
+        if (diskRes && diskRes.ok && diskRes.state) {
+          const merged = S.mergeStates(state, diskRes.state);
+          if (!S.statesContentEqual(state, merged)) {
+            state = merged;
+            S.saveState(state);
+            mergedExternal = true;
+          }
+          continue;
+        }
+      }
+      if (res && res.conflict) {
+        folderHasUpdates = true;
+        return { ok: false, conflict: true, mergedExternal };
+      }
+      return { ok: false, message: (res && res.message) || '寫入 OneDrive 失敗', mergedExternal };
+    }
+    return { ok: false, conflict: true, mergedExternal };
+  }
+
+  async function syncAll(opts) {
+    const options = opts || {};
+    const trigger = options.trigger || 'manual';
+    const silent = Boolean(options.silent);
+
+    if (trigger === 'auto' && pendingUndos.size > 0) {
+      if (!deferredAutoSyncTimer) {
+        deferredAutoSyncTimer = setTimeout(() => {
+          deferredAutoSyncTimer = null;
+          syncAll({ trigger: 'auto', silent: true });
+        }, 5500);
+      }
+      return;
+    }
+
+    if (trigger === 'manual') {
+      flushPendingUndos();
+    }
+
+    if (syncInFlight) {
+      pendingSyncOpts = {
+        trigger: trigger === 'manual' ? 'manual' : ((pendingSyncOpts && pendingSyncOpts.trigger) || trigger),
+        silent: Boolean(silent && (!pendingSyncOpts || pendingSyncOpts.silent))
+      };
+      return syncInFlight;
+    }
+
+    clearTimeout(folderSaveTimer);
+    clearTimeout(cloudSaveTimer);
+
+    syncInFlight = (async () => {
+      updateSyncStatusButtonUI();
+      const notes = [];
+      const errors = [];
+      let anyDataChanged = false;
+      let pendingAckIds = [];
+      let cloudPushOk = false;
+      let diskWriteOk = false;
+      let diskAttempted = false;
+      const folderStatus = FS ? FS.getStatus() : { permissionState: 'disconnected' };
+      const folderConnected = Boolean(FS && FS.isConnected());
+      const folderNeedsAuth = folderStatus.permissionState === 'needs_permission';
+      const lineCfg = Boolean(LS && LS.isConfigured(state.settings));
+      const cloudOn = Boolean(lineCfg && state.settings && state.settings.cloudSyncEnabled);
+      const online = typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+      isOnline = online;
+
+      try {
+        // Step 1: OneDrive Read & Merge (no write yet)
+        if (folderConnected && !isSyncingFolder) {
+          isSyncingFolder = true;
+          try {
+            const diskRes = await FS.syncFromFolder(state, buildInboxProposalFromFile);
+            if (diskRes && diskRes.ok && diskRes.state) {
+              const mergedDisk = S.mergeStates(state, diskRes.state);
+              if (!S.statesContentEqual(state, mergedDisk)) {
+                state = mergedDisk;
+                anyDataChanged = true;
+                notes.push('已合併 OneDrive');
+              }
+              if (diskRes.inboxImported > 0) {
+                notes.push('匯入收件匣 ' + diskRes.inboxImported);
+                anyDataChanged = true;
+              }
+              folderHasUpdates = false;
+            }
+          } catch (err) {
+            errors.push('OneDrive 讀取失敗');
+          } finally {
+            isSyncingFolder = false;
+          }
+        }
+
+        // Step 2: mco/work log one-way pull
+        if (online && lineCfg && typeof LS.pullWorkLog === 'function' && typeof S.syncWorkLogDocIntoState === 'function') {
+          isSyncingWorkLog = true;
+          try {
+            const since = trigger === 'manual' ? '' : String((state.settings && state.settings.workLogLastModified) || '');
+            const wlRes = await LS.pullWorkLog(state.settings, since);
+            if (wlRes && wlRes.ok && wlRes.found && wlRes.changed && wlRes.text) {
+              const wr = S.syncWorkLogDocIntoState(state, wlRes.text);
+              if (!state.settings) state.settings = {};
+              state.settings.workLogLastModified = wlRes.updatedAt || new Date().toISOString();
+              if (wr.addedLogs > 0 || (wr.updatedLogs && wr.updatedLogs > 0) || wr.updatedTasks.length > 0) {
+                anyDataChanged = true;
+                const msgParts = [];
+                if (wr.addedLogs > 0) msgParts.push('新增 ' + wr.addedLogs);
+                if (wr.updatedLogs > 0) msgParts.push('更新 ' + wr.updatedLogs);
+                if (wr.updatedTasks.length > 0) msgParts.push('任務 ' + wr.updatedTasks.length);
+                notes.push('work log ' + msgParts.join('/'));
+              }
+            }
+          } catch (err) {
+            errors.push('work log 讀取失敗');
+          } finally {
+            isSyncingWorkLog = false;
+          }
+        }
+
+        // Step 3: LINE pull with deterministic idempotent IDs (NO ack yet!)
+        if (online && lineCfg && typeof LS.pullMessages === 'function') {
+          try {
+            const pullRes = await LS.pullMessages(state.settings);
+            if (pullRes && pullRes.ok) {
+              const items = pullRes.items || [];
+              let addedLine = 0;
+              const defaultProject = (state.tasks[0] && state.tasks[0].project) || '一般工作';
+              for (const item of items) {
+                const rawText = String(item.text || '').trim();
+                const itemDate = item.receivedAt ? item.receivedAt.slice(0, 10) : S.todayStr();
+                const cleanId = String(item.id || (typeof S.hashShort === 'function' ? S.hashShort(rawText + itemDate) : S.genId('l'))).replace(/[^a-zA-Z0-9_-]/g, '');
+                const logId = 'log_line_' + cleanId;
+                const propId = 'p_line_' + cleanId;
+                const deletedMap = state.deletedIds || {};
+                const hasLog = (state.workLogs || []).some((l) => l && l.id === logId) || Boolean(deletedMap[logId]);
+                const hasProp = (state.proposals || []).some((p) => p && p.id === propId) || Boolean(deletedMap[propId]);
+
+                if (!hasLog || !hasProp) {
+                  const compressedImg = item.imageDataUrl ? await LS.compressDataUrl(item.imageDataUrl) : '';
+                  if (!hasLog) {
+                    if (!Array.isArray(state.workLogs)) state.workLogs = [];
+                    state.workLogs.unshift({
+                      id: logId,
+                      date: itemDate,
+                      time: S.nowTimeStr(),
+                      project: S.detectProjectFromText(rawText, typeof S.getAllProjects === 'function' ? S.getAllProjects(state) : S.getProjects(state)),
+                      source: 'LINE',
+                      tags: S.extractTagsFromText(rawText),
+                      text: rawText || '（LINE 轉傳截圖）',
+                      imageDataUrl: compressedImg,
+                      createdAt: new Date().toISOString()
+                    });
+                    addedLine += 1;
+                    anyDataChanged = true;
+                  }
+                  if (!hasProp) {
+                    let payload;
+                    if (isClaudeMode()) {
+                      payload = {
+                        actionType: 'create_task',
+                        targetTaskId: '',
+                        title: rawText.replace(/^\[LINE[^\]]*\]\s*/, '').slice(0, 28) || 'LINE 轉傳截圖',
+                        project: defaultProject,
+                        source: 'LINE',
+                        priority: item.priority === 'high' ? 'high' : 'medium',
+                        dueDate: S.offsetDate(3),
+                        goal: '確認此 LINE 轉傳訊息後續處理。',
+                        context: '由手機 LINE 工作收件機器人轉傳',
+                        summary: rawText.slice(0, 180) || '（含圖片附件）',
+                        blocker: '',
+                        rawSource: '[LINE · ' + itemDate + '] ' + rawText,
+                        imageDataUrl: compressedImg
+                      };
+                    } else {
+                      payload = await AI.parseInboxInput({
+                        text: rawText || '請檢視附件截圖',
+                        source: 'LINE',
+                        imageDataUrl: compressedImg,
+                        tasks: state.tasks,
+                        playbook: state.playbook,
+                        settings: state.settings
+                      });
+                      if (item.priority === 'high') payload.priority = 'high';
+                      if (compressedImg && !payload.imageDataUrl) payload.imageDataUrl = compressedImg;
+                    }
+                    state.proposals.unshift(Object.assign({ id: propId, createdAt: new Date().toISOString() }, payload));
+                    anyDataChanged = true;
+                  }
+                }
+                if (item.id) pendingAckIds.push(item.id);
+              }
+              if (addedLine > 0) notes.push('LINE ' + addedLine + ' 則');
+              else if (items.length === 0) linePendingCount = 0;
+            }
+          } catch (err) {
+            errors.push('LINE 拉取失敗');
+          }
+        }
+
+        // Step 4: Cloud Sync pull/merge/push
+        if (online && cloudOn) {
+          isSyncingCloud = true;
+          cloudSyncUiState = 'syncing';
+          try {
+            const cPull = await LS.pullCloudState(state.settings);
+            if (!cPull || !cPull.ok) {
+              cloudSyncUiState = 'error';
+              errors.push('雲端讀取失敗');
+            } else if (!cPull.exists || !cPull.state) {
+              if (!S.isPureDemoState(state) || trigger === 'manual') {
+                const initPush = await LS.pushCloudState(state.settings, state, 0);
+                if (initPush && initPush.ok) {
+                  state.settings.cloudSyncRev = Number(initPush.rev || 1);
+                  state.settings.cloudSyncAt = initPush.updatedAt || new Date().toISOString();
+                  cloudPushOk = true;
+                  cloudSyncUiState = 'synced';
+                } else {
+                  cloudSyncUiState = 'error';
+                  errors.push('雲端初始化失敗');
+                }
+              } else {
+                cloudPushOk = true;
+                cloudSyncUiState = 'synced';
+              }
+            } else {
+              const merged = S.mergeStates(state, cPull.state);
+              if (!S.statesContentEqual(state, merged)) {
+                state = merged;
+                anyDataChanged = true;
+                notes.push('雲端已合併');
+              }
+              const remoteNeedsUpdate = !S.statesContentEqual(cPull.state, merged);
+              if (remoteNeedsUpdate) {
+                let pRes = await LS.pushCloudState(state.settings, state, cPull.rev);
+                if (pRes && pRes.conflict) {
+                  state = S.mergeStates(state, pRes.state);
+                  anyDataChanged = true;
+                  pRes = await LS.pushCloudState(state.settings, state, pRes.rev);
+                }
+                if (pRes && pRes.ok && !pRes.conflict) {
+                  state.settings.cloudSyncRev = Number(pRes.rev || cPull.rev || 0);
+                  state.settings.cloudSyncAt = pRes.updatedAt || new Date().toISOString();
+                  cloudPushOk = true;
+                  cloudSyncUiState = 'synced';
+                } else {
+                  cloudSyncUiState = 'error';
+                  errors.push('雲端寫入衝突');
+                }
+              } else {
+                state.settings.cloudSyncRev = Number(cPull.rev || state.settings.cloudSyncRev || 0);
+                state.settings.cloudSyncAt = cPull.updatedAt || new Date().toISOString();
+                cloudPushOk = true;
+                cloudSyncUiState = 'synced';
+              }
+            }
+            lastCloudAutoSyncAt = Date.now();
+          } catch (err) {
+            cloudSyncUiState = 'error';
+            errors.push('雲端同步異常');
+          } finally {
+            isSyncingCloud = false;
+          }
+        }
+
+        // Step 5: Atomic Local Save + OneDrive CAS Write + Strict safeToAck
+        const localSaved = S.saveState(state);
+        if (folderConnected) {
+          diskAttempted = true;
+          const casRes = await writeOneDriveWithCAS(2);
+          diskWriteOk = Boolean(casRes && casRes.ok);
+          if (casRes && casRes.mergedExternal) {
+            anyDataChanged = true;
+            notes.push('已合併 Claude 新更動');
+            if (online && cloudOn) {
+              const fp = await LS.pushCloudState(state.settings, state, state.settings.cloudSyncRev || 0);
+              if (fp && fp.ok && !fp.conflict) {
+                state.settings.cloudSyncRev = Number(fp.rev || state.settings.cloudSyncRev || 0);
+                state.settings.cloudSyncAt = fp.updatedAt || new Date().toISOString();
+                S.saveState(state);
+              }
+            }
+          }
+          if (!diskWriteOk && !casRes.skipped) {
+            errors.push(casRes.conflict ? 'OneDrive 寫入衝突' : (casRes.message || 'OneDrive 寫入失敗'));
+          }
+        }
+
+        let safeToAck = false;
+        if (folderConnected) {
+          safeToAck = localSaved && diskWriteOk;
+        } else if (folderNeedsAuth) {
+          safeToAck = localSaved && cloudOn && cloudPushOk;
+        } else {
+          safeToAck = localSaved && (!cloudOn || cloudPushOk);
+        }
+
+        if (safeToAck && pendingAckIds.length > 0 && online && lineCfg) {
+          const ackRes = await LS.ackMessages(state.settings, pendingAckIds);
+          if (ackRes && ackRes.ok) linePendingCount = 0;
+        }
+
+        const summary = errors.length > 0
+          ? '部分失敗：' + errors.join('、')
+          : (notes.length > 0 ? notes.join('、') : '已是最新');
+        lastSyncReport = { at: new Date().toISOString(), ok: errors.length === 0, summary };
+
+        const activeTag = document.activeElement && document.activeElement.tagName;
+        const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA';
+        if (anyDataChanged && !isTyping) {
+          renderToday();
+          renderBoard();
+          renderSettings();
+        } else {
+          updateGlobalBadges();
+        }
+
+        if (!online && !silent) {
+          showToast('目前離線，待恢復網路後自動同步');
+        } else if (errors.length > 0 && !silent) {
+          showToast(summary, 'error');
+        } else if (!silent) {
+          showToast('全部同步完成：' + summary, 'success');
+        } else if (anyDataChanged && notes.length > 0) {
+          showToast('已自動同步：' + notes.join('、'), 'success');
+        }
+        if (folderNeedsAuth && !remindedFolderReconnect && (anyDataChanged || trigger === 'manual')) {
+          remindedFolderReconnect = true;
+          showToast('請點頂部同步燈「重連權限」以寫回 OneDrive', 'error');
+        }
+      } finally {
+        syncInFlight = null;
+        updateSyncStatusButtonUI();
+        if (pendingSyncOpts) {
+          const next = pendingSyncOpts;
+          pendingSyncOpts = null;
+          setTimeout(() => syncAll(next), 150);
+        }
+      }
+    })();
+
+    return syncInFlight;
+  }
+
   function applySyncedState(nextState, opts) {
     const options = opts || {};
     state = nextState;
     S.saveState(state);
     renderToday();
     renderBoard();
-    renderReport();
     renderSettings();
     updateGlobalBadges();
     if (!options.fromCloud) {
       if (options.triggerAutoCloud && LS && LS.isConfigured(state.settings) && state.settings.cloudSyncEnabled) {
         lastCloudAutoSyncAt = Date.now();
-        syncWithCloud({ mode: 'auto', silent: true });
+        syncAll({ trigger: 'auto', silent: true });
       } else if (!options.skipCloudPush) {
         scheduleCloudPush(800);
       }
@@ -5292,7 +6099,6 @@
         persist();
         renderToday();
         renderBoard();
-        renderReport();
         renderSettings();
         const extra = r.updatedTasks.length > 0 ? '、更新 ' + r.updatedTasks.length + ' 項任務' : '';
         showToast('已從 work log 同步 ' + r.addedLogs + ' 筆日誌' + extra + '！', 'success');
@@ -5320,7 +6126,7 @@
 
   async function writeMergedToOneDriveIfConnected() {
     if (FS && FS.isConnected()) {
-      await FS.writeStateToFolder(state, { force: true });
+      await writeOneDriveWithCAS(2);
       updateFolderSyncUI();
     }
   }
@@ -5376,7 +6182,6 @@
           S.saveState(state);
           renderToday();
           renderBoard();
-          renderReport();
           renderSettings();
           updateGlobalBadges();
           await writeMergedToOneDriveIfConnected();
@@ -5438,7 +6243,6 @@
         S.saveState(state);
         renderToday();
         renderBoard();
-        renderReport();
         renderSettings();
         updateGlobalBadges();
         await writeMergedToOneDriveIfConnected();
@@ -5545,25 +6349,26 @@
 
   async function checkFolderUpdatesOnFocus() {
     checkSwUpdateThrottled();
-    if (LS && LS.isConfigured(state.settings)) {
+    if (isOnline && LS && LS.isConfigured(state.settings)) {
       refreshLinePending({ notifyOnIncrease: true });
-      if (state.settings && state.settings.cloudSyncEnabled && !isSyncingCloud && (Date.now() - lastCloudAutoSyncAt >= 20000)) {
+      if (state.settings && state.settings.cloudSyncEnabled && !syncInFlight && (Date.now() - lastCloudAutoSyncAt >= 20000)) {
         lastCloudAutoSyncAt = Date.now();
-        syncWithCloud({ mode: 'auto', silent: true });
+        syncAll({ trigger: 'auto', silent: true });
       }
     }
-    if (!FS || !FS.isConnected() || isSyncingFolder) return;
+    if (!FS || !FS.isConnected() || isSyncingFolder || syncInFlight) return;
     const diff = await FS.checkExternalChanges();
     if (!diff.stateChanged && diff.inboxCount === 0) return;
 
     const activeTag = document.activeElement && document.activeElement.tagName;
     const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
     if (overlayStack.length === 0 && !isTyping) {
-      await handleSyncFolder(true);
+      await syncAll({ trigger: 'auto', silent: true });
     } else {
       folderHasUpdates = true;
       updateFolderSyncUI();
-      showToast('偵測到資料夾有新更新，請點「同步資料夾」');
+      updateSyncStatusButtonUI();
+      showToast('偵測到資料夾有新更新，請點頂部「同步」');
     }
   }
 
@@ -5602,8 +6407,7 @@
         } catch (err) {
           // Proceed with reload even if cache cleanup partially fails
         }
-        showToast('發現新版 ' + remoteVer.toUpperCase() + '，正在更新...', 'success');
-        setTimeout(() => window.location.reload(), 300);
+        safeReloadWithBreaker('發現新版 ' + remoteVer.toUpperCase() + '，正在更新...');
       } else {
         if (swRegistration) swRegistration.update().catch(() => null);
         showToast('目前已是最新版（' + APP_VERSION + '）', 'success');
@@ -5631,9 +6435,7 @@
         showToast('新版已就緒，等你送出目前內容後自動更新');
         return;
       }
-      swReloading = true;
-      showToast('已偵測到新版本，正在重新載入...', 'success');
-      setTimeout(() => window.location.reload(), 250);
+      safeReloadWithBreaker('已偵測到新版本，正在重新載入...');
     });
     navigator.serviceWorker
       .register('./sw.js', { updateViaCache: 'none' })
@@ -5675,32 +6477,33 @@
       }
       if (diskPollTimer) clearInterval(diskPollTimer);
       diskPollTimer = setInterval(async () => {
-        if (document.hidden || !FS.isConnected() || isSyncingFolder || isSyncingCloud) return;
+        if (document.hidden || !FS.isConnected() || isSyncingFolder || isSyncingCloud || syncInFlight) return;
         const diff = await FS.checkExternalChanges();
         if (!diff || (!diff.stateChanged && diff.inboxCount === 0)) return;
         const activeTag = document.activeElement && document.activeElement.tagName;
         const isTyping = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
         if (overlayStack.length === 0 && !isTyping) {
-          await handleSyncFolder(true);
+          await syncAll({ trigger: 'auto', silent: true });
         } else {
           folderHasUpdates = true;
           updateFolderSyncUI();
+          updateSyncStatusButtonUI();
         }
       }, 15000);
     }
 
     if (LS) {
       if (LS.isConfigured(state.settings) && state.settings.cloudSyncEnabled) {
-        syncWithCloud({ mode: 'auto', silent: true });
+        syncAll({ trigger: 'init', silent: true });
       }
       refreshLinePending({ force: true, notifyOnIncrease: false });
       if (linePollTimer) clearInterval(linePollTimer);
       linePollTimer = setInterval(() => {
-        if (!document.hidden && LS.isConfigured(state.settings)) {
+        if (!document.hidden && isOnline && LS.isConfigured(state.settings)) {
           refreshLinePending({ notifyOnIncrease: true });
-          if (state.settings && state.settings.cloudSyncEnabled && !isSyncingCloud && (Date.now() - lastCloudAutoSyncAt >= 40000)) {
+          if (state.settings && state.settings.cloudSyncEnabled && !syncInFlight && (Date.now() - lastCloudAutoSyncAt >= 40000)) {
             lastCloudAutoSyncAt = Date.now();
-            syncWithCloud({ mode: 'auto', silent: true });
+            syncAll({ trigger: 'auto', silent: true });
           }
         }
       }, 45000);

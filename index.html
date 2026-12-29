@@ -3,6 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="mco-version" content="V3.0.0">
   <meta name="theme-color" content="#0B1120" id="meta-theme-color">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -18,13 +19,13 @@
       }
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="./styles.css?v=2.16.2">
+  <link rel="stylesheet" href="./styles.css?v=3.0.0">
 </head>
 <body>
   <header class="app-header">
     <div class="header-inner">
       <button type="button" class="brand-btn" id="brand-home-btn" aria-label="回到今日首頁">
-        <img src="./icon.svg" alt="" class="brand-icon" width="32" height="32">
+        <img src="./icon.svg" alt="" class="brand-icon" width="30" height="30">
         <span class="brand-name">MyCloudOffice</span>
       </button>
 
@@ -37,19 +38,18 @@
           <span>看板</span>
           <span class="nav-badge badge-amber" id="badge-board-desktop" hidden>0</span>
         </button>
-        <button type="button" class="nav-tab" data-tab="report">
-          <span>報告</span>
-        </button>
         <button type="button" class="nav-tab" data-tab="settings">
           <span>設定</span>
         </button>
       </nav>
 
-      <div class="header-actions">
-        <button type="button" class="folder-pill" id="folder-status-btn">連結資料夾</button>
-        <button type="button" class="cloud-pill" id="cloud-sync-pill" hidden>雲端同步</button>
-        <span class="engine-pill" id="engine-status-pill">試玩模式</span>
-        <button type="button" class="theme-toggle-btn header-icon-btn" id="theme-toggle-btn" aria-label="切換深淺色" title="切換淺色模式">☀</button>
+      <div class="header-actions header-actions-v3">
+        <button type="button" class="sync-status-btn" id="sync-status-btn" aria-label="全部同步" title="點擊全部同步">
+          <span class="sync-dot" id="sync-status-dot"></span>
+          <span class="sync-label" id="sync-status-label">同步</span>
+          <span class="inline-badge" id="sync-status-badge" hidden>0</span>
+        </button>
+        <button type="button" class="header-icon-btn" id="global-search-btn" aria-label="全域搜尋" title="全域搜尋 (Ctrl+K)">🔍</button>
         <button type="button" class="header-icon-btn" id="open-sop-btn" aria-label="新手 SOP" title="新手 SOP">?</button>
       </div>
     </div>
@@ -58,57 +58,49 @@
   <main class="app-main">
     <!-- ==================== 今日 ==================== -->
     <section class="view active" id="view-today" aria-label="今日首頁">
-      <div class="view-grid-today">
-        <!-- 每日簡報 -->
-        <article class="card card-briefing">
-          <div class="card-head">
-            <div class="title-group">
-              <h1 class="section-title">每日簡報</h1>
-              <button type="button" class="help-btn" data-help="briefing" aria-label="每日簡報說明">?</button>
-            </div>
-            <button type="button" class="btn btn-soft btn-sm" id="refresh-briefing-btn">更新簡報</button>
+      <div class="today-stack-v3">
+        <!-- 1 行可展開焦點條 -->
+        <div class="focus-bar-card" id="today-focus-bar">
+          <button type="button" class="focus-bar-toggle" id="focus-bar-toggle" aria-expanded="false">
+            <span class="focus-bar-text" id="focus-summary-text">📌 今日無緊急待辦</span>
+            <span class="focus-chevron" id="focus-chevron">▾</span>
+          </button>
+          <div class="focus-drawer" id="today-focus-drawer" hidden>
+            <div id="today-focus-list" class="focus-list-v3"></div>
           </div>
-          <div id="briefing-content" class="briefing-body"></div>
-        </article>
+        </div>
 
-        <!-- 萬用投遞箱 -->
-        <article class="card card-inbox" id="inbox-dropzone">
-          <div class="card-head">
-            <div class="title-group">
-              <h2 class="section-title">萬用投遞箱</h2>
-              <button type="button" class="help-btn" data-help="inbox" aria-label="萬用投遞箱說明">?</button>
-            </div>
-            <div class="btn-row-compact">
-              <button type="button" class="btn btn-soft btn-sm" id="inbox-pull-line-btn" hidden>
-                <span class="btn-label">收 LINE</span>
-                <span class="inline-badge" id="inbox-line-badge" hidden>0</span>
-              </button>
-              <button type="button" class="btn btn-secondary btn-sm" id="inbox-send-line-btn" hidden>傳到 LINE</button>
-              <button type="button" class="btn btn-soft btn-sm" id="inbox-sync-folder-btn" hidden>同步收件匣</button>
-            </div>
+        <!-- 極簡快記框（單一「記錄」智能按鈕） -->
+        <article class="card card-inbox-v3" id="inbox-dropzone">
+          <div class="inbox-badges-row" id="inbox-badges-row" hidden>
+            <span class="inbox-locked-chip" id="inbox-locked-project" hidden>
+              <span id="inbox-locked-project-name"></span>
+              <button type="button" class="chip-x-btn" id="inbox-unlock-project-btn" aria-label="取消鎖定專案">×</button>
+            </span>
+            <span class="inbox-date-guard" id="inbox-date-guard" hidden>
+              <span id="inbox-date-guard-text">正檢視過去</span>
+              <button type="button" class="chip-link-btn" id="inbox-target-date-toggle">改記這天</button>
+              <button type="button" class="chip-link-btn" id="inbox-back-today-btn">回今天</button>
+            </span>
           </div>
-
-          <div class="source-pills" id="inbox-source-pills" role="group" aria-label="訊息來源">
-            <button type="button" class="pill active" data-source="LINE">LINE</button>
-            <button type="button" class="pill" data-source="Teams">Teams</button>
-            <button type="button" class="pill" data-source="Outlook">Outlook</button>
-            <button type="button" class="pill" data-source="口述">口述</button>
-            <button type="button" class="pill" data-source="共用資料夾">共用資料夾</button>
-          </div>
-
-          <div class="inbox-project-pills" id="inbox-project-pills" role="group" aria-label="歸屬專案"></div>
 
           <textarea
             id="inbox-text"
-            class="inbox-textarea"
-            rows="4"
-            placeholder="貼上訊息、截圖，或直接記今日工作進度..."
+            class="inbox-textarea inbox-textarea-v3"
+            rows="3"
+            placeholder="記一下進度、問題或待辦...（支援貼截圖與語音）"
           ></textarea>
 
-          <div class="log-tag-chips" id="inbox-tag-chips" role="group" aria-label="快速標籤"></div>
+          <!-- 單行 32px 橫滑快選列（專案下拉 + 常用標籤） -->
+          <div class="inbox-quick-bar" id="inbox-quick-bar">
+            <select id="inbox-project-select" class="quick-proj-select" aria-label="歸屬專案">
+              <option value="auto">自動歸類</option>
+            </select>
+            <div class="log-tag-chips log-tag-chips-scroll" id="inbox-tag-chips" role="group" aria-label="快速標籤"></div>
+          </div>
 
           <div class="tag-add-row" id="inbox-tag-add-row" hidden>
-            <input type="text" id="inbox-new-tag-input" class="text-input tag-add-input" maxlength="24" placeholder="輸入新標籤（免打 #）...">
+            <input type="text" id="inbox-new-tag-input" class="text-input tag-add-input" maxlength="24" placeholder="新標籤（免打 #）">
             <button type="button" class="btn btn-primary btn-sm" id="inbox-new-tag-save-btn">加入</button>
             <button type="button" class="btn btn-ghost btn-sm" id="inbox-new-tag-cancel-btn">取消</button>
           </div>
@@ -121,447 +113,273 @@
             <span class="preview-label">點擊預覽大圖</span>
           </div>
 
-          <div class="inbox-toolbar">
+          <div class="inbox-toolbar inbox-toolbar-v3">
             <div class="inbox-tools-left">
               <input type="file" id="inbox-file-input" accept="image/*" hidden>
-              <button type="button" class="btn btn-secondary btn-sm" id="inbox-image-btn">貼截圖</button>
-              <button type="button" class="btn btn-secondary btn-sm" id="inbox-voice-btn">語音輸入</button>
+              <button type="button" class="tool-icon-btn" id="inbox-image-btn" aria-label="貼截圖" title="貼截圖">📷</button>
+              <button type="button" class="tool-icon-btn" id="inbox-voice-btn" aria-label="語音輸入" title="語音輸入">🎤</button>
+              <button type="button" class="tool-icon-btn" id="inbox-send-line-btn" aria-label="傳到 LINE" title="傳到 LINE" hidden>↗</button>
             </div>
             <div class="inbox-tools-right">
-              <button type="button" class="btn btn-secondary" id="inbox-log-btn">記日誌</button>
-              <button type="button" class="btn btn-primary" id="inbox-parse-btn">AI 整理</button>
+              <button type="button" class="btn btn-primary btn-record-smart" id="inbox-record-btn">記錄</button>
             </div>
           </div>
           <div id="voice-status" class="voice-status" hidden></div>
         </article>
-      </div>
 
-      <!-- 待確認提案 -->
-      <section class="today-section">
-        <div class="section-bar">
-          <div class="title-group">
-            <h2 class="section-title">待確認提案</h2>
-            <span class="count-pill" id="proposals-count">0</span>
-            <button type="button" class="help-btn" data-help="proposals" aria-label="待確認提案說明">?</button>
-          </div>
-        </div>
-        <div id="proposals-list" class="proposals-grid"></div>
-      </section>
-
-      <!-- 今日焦點 -->
-      <section class="today-section">
-        <div class="section-bar">
-          <div class="title-group">
-            <h2 class="section-title">今日焦點</h2>
-            <span class="count-pill count-pill-slate" id="focus-count">0</span>
-          </div>
-        </div>
-        <div id="today-focus-list" class="focus-list"></div>
-      </section>
-
-      <!-- 原稿日誌 -->
-      <section class="today-section" id="worklogs-section">
-        <div class="section-bar worklogs-section-bar">
-          <div class="title-group">
-            <h2 class="section-title">原稿日誌</h2>
-            <span class="count-pill count-pill-slate" id="worklogs-count">0</span>
-            <button type="button" class="help-btn" data-help="worklogs" aria-label="原稿日誌說明">?</button>
-          </div>
-          <div class="worklogs-head-controls">
-            <div class="view-dim-switch" id="worklogs-dim-switch" role="group" aria-label="日誌檢視維度">
-              <button type="button" class="pill active" data-worklog-group="project">依專案</button>
-              <button type="button" class="pill" data-worklog-group="date">依時間</button>
-              <button type="button" class="pill" data-worklog-group="tag">依標籤</button>
+        <!-- 待確認提案（0 筆時自動隱藏） -->
+        <section class="today-section" id="proposals-section" hidden>
+          <div class="section-bar">
+            <div class="title-group">
+              <h2 class="section-title">待確認</h2>
+              <span class="count-pill" id="proposals-count">0</span>
+              <button type="button" class="help-btn" data-help="proposals" aria-label="待確認說明">?</button>
             </div>
-            <input
-              type="search"
-              id="worklogs-search"
-              class="search-input worklogs-search"
-              placeholder="搜尋原稿或 #標籤..."
-              aria-label="搜尋原稿或標籤"
-            >
           </div>
-        </div>
-        <div class="worklogs-filter-row" id="worklogs-filter-pills" role="group" aria-label="原稿篩選"></div>
-        <div id="worklogs-list" class="worklogs-list"></div>
-      </section>
+          <div id="proposals-list" class="proposals-grid"></div>
+        </section>
+
+        <!-- 當日紀錄（緊貼輸入框正下方） -->
+        <section class="today-section" id="worklogs-section">
+          <div class="worklogs-bar-v3">
+            <div class="date-pager" role="group" aria-label="日期切換">
+              <button type="button" class="date-pager-btn" id="worklog-date-prev" aria-label="前一天">‹</button>
+              <button type="button" class="date-pager-label" id="worklog-date-btn" title="點擊選擇日期">今天</button>
+              <input type="date" id="worklog-date-picker" class="sr-date-input" aria-label="選擇日誌日期">
+              <button type="button" class="date-pager-btn" id="worklog-date-next" aria-label="後一天">›</button>
+            </div>
+            <div class="worklogs-bar-right">
+              <button type="button" class="btn btn-secondary btn-sm" id="open-daily-report-btn">日報</button>
+              <div class="view-dim-switch view-dim-compact" id="worklogs-dim-switch" role="group" aria-label="日誌排序">
+                <button type="button" class="pill active" data-worklog-group="date">時間</button>
+                <button type="button" class="pill" data-worklog-group="project">專案</button>
+              </div>
+            </div>
+          </div>
+          <div id="worklogs-list" class="worklogs-list"></div>
+        </section>
+      </div>
     </section>
 
     <!-- ==================== 看板 ==================== -->
     <section class="view" id="view-board" aria-label="任務看板">
-      <div class="board-toolbar">
-        <div class="title-group">
-          <h1 class="section-title">人機看板</h1>
-          <button type="button" class="help-btn" data-help="board" aria-label="人機看板說明">?</button>
-          <div class="view-dim-switch layout-switch" id="board-layout-switch" role="group" aria-label="呈現方式">
-            <button type="button" class="pill active" data-board-layout="card">卡片</button>
-            <button type="button" class="pill" data-board-layout="table">表格</button>
-          </div>
-        </div>
-
-        <div class="board-controls">
-          <input
-            type="search"
-            id="board-search"
-            class="search-input"
-            placeholder="搜尋任務或來源..."
-            aria-label="搜尋任務或來源"
-          >
-          <button type="button" class="btn btn-soft" id="batch-ai-btn" hidden>批次交給 AI</button>
-          <button type="button" class="btn btn-primary" id="add-task-btn">新增任務</button>
+      <!-- 嚴格 2 排手機不爆版工具列 -->
+      <div class="board-row-views">
+        <div class="board-core-views" id="board-dim-switch" role="group" aria-label="看板視角"></div>
+        <div class="popover-wrap">
+          <button type="button" class="pill board-more-btn" id="board-more-views-btn" aria-expanded="false">更多 ▾</button>
+          <div class="board-popover" id="board-more-popover" hidden></div>
         </div>
       </div>
 
-      <div class="board-views-bar" aria-label="看板視角列">
-        <div class="board-views-scroll" id="board-dim-switch" role="group" aria-label="看板檢視視角"></div>
+      <div class="board-row-controls">
+        <select id="board-project-select" class="select-input select-sm board-proj-select" aria-label="專案篩選">
+          <option value="all">全部專案</option>
+        </select>
+        <div class="board-row-btns">
+          <button type="button" class="btn btn-secondary btn-sm" id="board-layout-toggle">表格</button>
+          <button type="button" class="btn btn-soft btn-sm" id="batch-ai-btn" hidden>批次派工</button>
+          <button type="button" class="btn btn-primary btn-sm" id="add-task-btn">新增</button>
+        </div>
       </div>
 
       <div class="time-field-bar" id="board-time-field-bar" hidden role="group" aria-label="時間基準"></div>
-
-      <div class="project-filter-row" id="board-project-filters" role="group" aria-label="專案篩選"></div>
 
       <div class="mobile-status-strip" id="mobile-status-strip" role="group" aria-label="欄位切換"></div>
 
       <div class="kanban-board" id="kanban-board"></div>
     </section>
 
-    <!-- ==================== 報告 ==================== -->
-    <section class="view" id="view-report" aria-label="例會報告">
-      <div class="report-header card">
-        <div class="report-header-top">
-          <div class="title-group">
-            <h1 class="section-title">報告中心</h1>
-            <button type="button" class="help-btn" data-help="report" aria-label="報告說明">?</button>
-            <div class="report-mode-switch" role="group" aria-label="報告模式">
-              <button type="button" class="pill active" id="report-mode-daily" data-report-mode="daily">今日日報</button>
-              <button type="button" class="pill" id="report-mode-weekly" data-report-mode="weekly">例會週報</button>
-              <button type="button" class="pill" id="report-mode-review" data-report-mode="review">考核回顧</button>
-            </div>
-          </div>
-
-          <div class="report-filters" id="report-daily-controls">
-            <input type="date" id="daily-report-date" class="text-input daily-date-input" aria-label="日報日期">
-            <button type="button" class="btn btn-primary" id="generate-daily-btn">產生日報</button>
-          </div>
-
-          <div class="report-filters" id="report-weekly-controls" hidden>
-            <select id="report-range" class="select-input" aria-label="時間範圍">
-              <option value="week">本週</option>
-              <option value="two_weeks">近兩週</option>
-              <option value="all">全部</option>
-            </select>
-            <select id="report-project" class="select-input" aria-label="專案篩選">
-              <option value="all">全部專案</option>
-            </select>
-            <button type="button" class="btn btn-primary" id="generate-report-btn">產生報告</button>
-          </div>
-
-          <div class="report-filters" id="report-review-controls" hidden>
-            <select id="review-range" class="select-input" aria-label="回顧範圍">
-              <option value="month">本月</option>
-              <option value="quarter">近三個月</option>
-              <option value="all">全部紀錄</option>
-            </select>
-            <button type="button" class="btn btn-primary" id="generate-review-btn">產生回顧</button>
-          </div>
-        </div>
-
-        <div class="report-actions">
-          <button type="button" class="btn btn-secondary" id="copy-report-text-btn">複製純文字</button>
-          <button type="button" class="btn btn-secondary" id="copy-report-ai-btn">複製給 AI</button>
-          <button type="button" class="btn btn-soft" id="open-teleprompter-btn">提詞模式</button>
-          <button type="button" class="btn btn-secondary" id="report-send-line-btn" hidden>傳到 LINE</button>
-        </div>
-      </div>
-
-      <article class="card report-closure-banner" id="report-closure-banner" hidden>
-        <div class="closure-banner-head">
-          <div class="closure-banner-title-wrap">
-            <span class="closure-banner-title" id="report-closure-title">報告閉環提醒</span>
-            <span class="field-note">選填參考，不影響產生報告</span>
-          </div>
-          <button type="button" class="btn btn-ghost btn-sm" id="report-closure-toggle-btn">收合</button>
-        </div>
-        <div class="closure-chips-row" id="report-closure-chips"></div>
-      </article>
-
-      <article class="card report-daily-panel" id="report-daily-panel">
-        <div class="report-block-head">
-          <h2 class="block-title">LINE 群今日日報</h2>
-          <span class="field-note">依原稿日誌自動彙整，編輯後可按「傳到 LINE」或「複製純文字」</span>
-        </div>
-        <textarea
-          id="daily-report-text"
-          class="report-textarea daily-report-textarea"
-          rows="12"
-          placeholder="點「產生日報」自動彙整今日原稿日誌..."
-        ></textarea>
-      </article>
-
-      <article class="card report-daily-panel" id="report-review-panel" hidden>
-        <div class="report-block-head">
-          <h2 class="block-title">考核與防呆素材</h2>
-          <span class="field-note" id="review-metrics-hint">自動彙整 #成果、#異常、#決策 與已完成任務</span>
-        </div>
-        <div class="review-stats-row" id="review-stats-row"></div>
-        <textarea
-          id="review-report-text"
-          class="report-textarea daily-report-textarea"
-          rows="14"
-          placeholder="點「產生回顧」自動彙整本月／近三個月的成果與異常防呆紀錄..."
-        ></textarea>
-      </article>
-
-      <div class="report-blocks-grid" id="report-blocks" hidden>
-        <article class="card report-block-card" data-block="done">
-          <div class="report-block-head">
-            <h2 class="block-title">已完成成果</h2>
-            <div class="block-ai-btns">
-              <button type="button" class="chip-btn" data-refine-block="done" data-refine-action="concise">濃縮重點</button>
-              <button type="button" class="chip-btn" data-refine-block="done" data-refine-action="polite">改得委婉</button>
-              <button type="button" class="chip-btn" data-refine-block="done" data-refine-action="dates">補上日期</button>
-            </div>
-          </div>
-          <textarea id="report-done" class="report-textarea" rows="5" placeholder="點「產生報告」自動彙整，或直接打字編輯..."></textarea>
-        </article>
-
-        <article class="card report-block-card" data-block="inProgress">
-          <div class="report-block-head">
-            <h2 class="block-title">進行中進度</h2>
-            <div class="block-ai-btns">
-              <button type="button" class="chip-btn" data-refine-block="inProgress" data-refine-action="concise">濃縮重點</button>
-              <button type="button" class="chip-btn" data-refine-block="inProgress" data-refine-action="polite">改得委婉</button>
-              <button type="button" class="chip-btn" data-refine-block="inProgress" data-refine-action="dates">補上日期</button>
-            </div>
-          </div>
-          <textarea id="report-inProgress" class="report-textarea" rows="5" placeholder="目前進行中與待拍板的重點項目..."></textarea>
-        </article>
-
-        <article class="card report-block-card" data-block="blocked">
-          <div class="report-block-head">
-            <h2 class="block-title">卡關與待協調</h2>
-            <div class="block-ai-btns">
-              <button type="button" class="chip-btn" data-refine-block="blocked" data-refine-action="concise">濃縮重點</button>
-              <button type="button" class="chip-btn" data-refine-block="blocked" data-refine-action="polite">改得委婉</button>
-              <button type="button" class="chip-btn" data-refine-block="blocked" data-refine-action="dates">補上日期</button>
-            </div>
-          </div>
-          <textarea id="report-blocked" class="report-textarea" rows="5" placeholder="等待對方回覆或需跨部門協調的事項..."></textarea>
-        </article>
-
-        <article class="card report-block-card" data-block="nextWeek">
-          <div class="report-block-head">
-            <h2 class="block-title">下週工作計畫</h2>
-            <div class="block-ai-btns">
-              <button type="button" class="chip-btn" data-refine-block="nextWeek" data-refine-action="concise">濃縮重點</button>
-              <button type="button" class="chip-btn" data-refine-block="nextWeek" data-refine-action="polite">改得委婉</button>
-              <button type="button" class="chip-btn" data-refine-block="nextWeek" data-refine-action="dates">補上日期</button>
-            </div>
-          </div>
-          <textarea id="report-nextWeek" class="report-textarea" rows="5" placeholder="預計下一步行動與到期目標..."></textarea>
-        </article>
-      </div>
-    </section>
-
     <!-- ==================== 設定 ==================== -->
     <section class="view" id="view-settings" aria-label="設定">
-      <div class="settings-grid">
-        <!-- 資料夾同步 -->
-        <article class="card card-full" id="folder-sync-card">
-          <div class="card-head">
+      <div class="settings-v3-wrap">
+        <button type="button" class="btn btn-primary btn-sync-all" id="settings-sync-all-btn">全部同步</button>
+
+        <!-- 1. 同步與連線 -->
+        <details class="card settings-accordion" id="settings-acc-sync">
+          <summary class="accordion-summary">
             <div class="title-group">
-              <h1 class="section-title">資料夾同步</h1>
-              <button type="button" class="help-btn" data-help="folderSync" aria-label="資料夾同步說明">?</button>
+              <span class="accordion-title">同步與連線</span>
             </div>
-            <span class="status-tag" id="folder-settings-tag">未連結</span>
-          </div>
-
-          <p class="folder-sync-meta" id="folder-settings-meta">將資料存在公司 OneDrive 本機資料夾，與 Claude Code 共用。</p>
-
-          <div class="btn-row">
-            <button type="button" class="btn btn-primary" id="folder-connect-btn">連結資料夾</button>
-            <button type="button" class="btn btn-secondary" id="folder-sync-btn" hidden>同步資料夾</button>
-            <button type="button" class="btn btn-soft" id="folder-copy-claude-btn" hidden>複製指令</button>
-            <button type="button" class="btn btn-soft" id="folder-copy-handoff-btn">交接指令</button>
-            <button type="button" class="btn btn-soft" id="folder-copy-weekly-btn">收斂指令</button>
-            <button type="button" class="btn btn-danger-ghost" id="folder-disconnect-btn" hidden>中斷連結</button>
-          </div>
-        </article>
-
-        <!-- LINE 收件橋接 -->
-        <article class="card card-full" id="line-sync-card">
-          <div class="card-head">
-            <div class="title-group">
-              <h2 class="section-title">LINE 收件橋接</h2>
-              <button type="button" class="help-btn" data-help="lineSync" aria-label="LINE 收件橋接說明">?</button>
+            <div class="accordion-right">
+              <span class="status-tag" id="sync-acc-tag">檢查中</span>
+              <span class="accordion-chevron">▾</span>
             </div>
-            <span class="status-tag" id="line-settings-tag">未設定</span>
-          </div>
-
-          <div class="form-grid-2">
-            <label class="field">
-              <span class="field-label">GAS 網址</span>
-              <input
-                type="url"
-                id="line-gas-url"
-                class="text-input"
-                placeholder="https://script.google.com/macros/s/.../exec"
-                autocomplete="off"
-              >
-            </label>
-
-            <label class="field">
-              <span class="field-label">專屬暗號</span>
-              <input
-                type="password"
-                id="line-gas-token"
-                class="text-input"
-                placeholder="與 Code.gs 的 SECRET_TOKEN 相同"
-                autocomplete="off"
-              >
-            </label>
-          </div>
-
-          <p class="field-note" style="margin: 10px 0 14px;">網址與暗號僅保存在此瀏覽器本機，絕不會寫入公司 OneDrive 資料夾；拉取完成後立即刪除雲端暫存（取後即焚）。</p>
-
-          <div class="btn-row">
-            <button type="button" class="btn btn-primary" id="save-line-settings-btn">儲存設定</button>
-            <button type="button" class="btn btn-secondary" id="test-line-btn">測試連線</button>
-            <button type="button" class="btn btn-soft" id="settings-pull-line-btn" hidden>
-              <span class="btn-label">立即收取</span>
-              <span class="inline-badge" id="settings-line-badge" hidden>0</span>
-            </button>
-            <button type="button" class="btn btn-secondary" id="settings-send-line-btn" hidden>傳到 LINE</button>
-            <button type="button" class="btn btn-ghost" id="clear-line-settings-btn">清除設定</button>
-          </div>
-          <div id="line-test-result" class="test-result" style="margin-top: 12px;" hidden></div>
-        </article>
-
-        <!-- 跨裝置同步 -->
-        <article class="card card-full" id="cloud-sync-card">
-          <div class="card-head">
-            <div class="title-group">
-              <h2 class="section-title">跨裝置同步</h2>
-              <button type="button" class="help-btn" data-help="cloudSync" aria-label="跨裝置同步說明">?</button>
+          </summary>
+          <div class="accordion-body">
+            <div class="settings-subblock">
+              <div class="subblock-head">
+                <span class="subblock-title">OneDrive 資料夾</span>
+                <span class="status-tag" id="folder-settings-tag">未連結</span>
+              </div>
+              <p class="folder-sync-meta" id="folder-settings-meta">將資料存在公司 OneDrive 本機資料夾，與 Claude Code 雙向共用（截圖自動存 images/）。</p>
+              <div class="btn-row">
+                <button type="button" class="btn btn-primary btn-sm" id="folder-connect-btn">連結資料夾</button>
+                <button type="button" class="btn btn-danger-ghost btn-sm" id="folder-disconnect-btn" hidden>中斷連結</button>
+              </div>
             </div>
-            <span class="status-tag" id="cloud-sync-tag">未開啟</span>
-          </div>
 
-          <p class="folder-sync-meta" id="cloud-sync-meta">共用上方工作專用 GAS 暗號，在手機與公司電腦間自動雙向同步（私密檔、不含金鑰）。</p>
+            <div class="settings-subblock">
+              <div class="subblock-head">
+                <span class="subblock-title">LINE 橋接與雲端</span>
+                <span class="status-tag" id="line-settings-tag">未設定</span>
+              </div>
+              <div class="form-grid-2">
+                <label class="field">
+                  <span class="field-label">GAS 網址</span>
+                  <input type="url" id="line-gas-url" class="text-input" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off">
+                </label>
+                <label class="field">
+                  <span class="field-label">專屬暗號</span>
+                  <input type="password" id="line-gas-token" class="text-input" placeholder="與 Code.gs 相同" autocomplete="off">
+                </label>
+              </div>
+              <p class="field-note">網址與暗號僅存於本機瀏覽器，絕不寫入 OneDrive 或雲端。</p>
+              <div class="btn-row">
+                <button type="button" class="btn btn-primary btn-sm" id="save-line-settings-btn">儲存設定</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="test-line-btn">測試連線</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="settings-send-line-btn" hidden>傳到 LINE</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="clear-line-settings-btn">清除設定</button>
+              </div>
+              <div id="line-test-result" class="test-result" hidden></div>
+            </div>
 
-          <div class="btn-row">
-            <button type="button" class="btn btn-primary" id="cloud-sync-toggle-btn">開啟同步</button>
-            <button type="button" class="btn btn-secondary" id="cloud-sync-now-btn" hidden>立即同步</button>
-            <button type="button" class="btn btn-soft" id="sync-worklog-btn" hidden>同步日誌檔</button>
-          </div>
-        </article>
-
-        <!-- AI 職場手冊 -->
-        <article class="card">
-          <div class="card-head">
-            <div class="title-group">
-              <h2 class="section-title">AI 職場手冊</h2>
-              <button type="button" class="help-btn" data-help="playbook" aria-label="AI 職場手冊說明">?</button>
+            <div class="settings-subblock">
+              <div class="subblock-head">
+                <span class="subblock-title">跨裝置同步</span>
+                <span class="status-tag" id="cloud-sync-tag">未開啟</span>
+              </div>
+              <p class="folder-sync-meta" id="cloud-sync-meta">共用上方 GAS 暗號，在手機與公司電腦間自動雙向合併。</p>
+              <div class="btn-row">
+                <button type="button" class="btn btn-primary btn-sm" id="cloud-sync-toggle-btn">開啟同步</button>
+              </div>
             </div>
           </div>
+        </details>
 
-          <div id="playbook-list" class="playbook-list"></div>
-
-          <div class="playbook-add-row">
-            <input
-              type="text"
-              id="playbook-new-input"
-              class="text-input"
-              placeholder="輸入你的工作偏好或稱呼規則..."
-            >
-            <button type="button" class="btn btn-primary" id="playbook-add-btn">新增規則</button>
-          </div>
-        </article>
-
-        <!-- AI 引擎連線 -->
-        <article class="card">
-          <div class="card-head">
+        <!-- 2. Claude 協作 -->
+        <details class="card settings-accordion" id="settings-acc-claude">
+          <summary class="accordion-summary">
             <div class="title-group">
-              <h2 class="section-title">AI 引擎</h2>
-              <button type="button" class="help-btn" data-help="engine" aria-label="AI 引擎說明">?</button>
+              <span class="accordion-title">Claude 協作</span>
             </div>
-            <span class="status-tag" id="settings-engine-tag">內建試玩</span>
-          </div>
-
-          <div class="form-stack">
+            <div class="accordion-right">
+              <span class="status-tag" id="claude-acc-tag">V3.0.0</span>
+              <span class="accordion-chevron">▾</span>
+            </div>
+          </summary>
+          <div class="accordion-body">
             <label class="field">
               <span class="field-label">派工模式</span>
               <select id="ai-dispatch-mode" class="select-input">
-                <option value="auto">內建試玩 / Gemini（自動產出）</option>
                 <option value="claude_code">公司 Claude Code（寫入資料夾交辦）</option>
+                <option value="auto">內建試玩 / Gemini（自動產出）</option>
               </select>
             </label>
 
-            <label class="field">
-              <span class="field-label">Gemini API Key</span>
-              <input
-                type="password"
-                id="gemini-api-key"
-                class="text-input"
-                placeholder="留空即使用內建試玩模式"
-                autocomplete="off"
-              >
-              <span class="field-note">金鑰僅儲存在此瀏覽器本機，不會上傳至任何第三方伺服器。</span>
-            </label>
-
-            <label class="field">
-              <span class="field-label">模型選擇</span>
-              <select id="gemini-model" class="select-input">
-                <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-                <option value="gemini-2.5-pro">gemini-2.5-pro</option>
-              </select>
-            </label>
-
-            <div class="btn-row">
-              <button type="button" class="btn btn-primary" id="save-ai-settings-btn">儲存設定</button>
-              <button type="button" class="btn btn-secondary" id="test-ai-btn">測試連線</button>
-              <button type="button" class="btn btn-ghost" id="clear-ai-key-btn">清除金鑰</button>
+            <div class="settings-subblock">
+              <span class="subblock-title">一鍵複製指令</span>
+              <div class="btn-row">
+                <button type="button" class="btn btn-soft btn-sm" id="folder-copy-handoff-btn">交接指令</button>
+                <button type="button" class="btn btn-soft btn-sm" id="folder-copy-weekly-btn">週報指令</button>
+                <button type="button" class="btn btn-soft btn-sm" id="folder-copy-review-btn">考核指令</button>
+                <button type="button" class="btn btn-soft btn-sm" id="folder-copy-claude-btn" hidden>日常指令</button>
+              </div>
             </div>
-            <div id="ai-test-result" class="test-result" hidden></div>
-          </div>
-        </article>
 
-        <!-- 資料備份與匯出 -->
-        <article class="card card-full">
-          <div class="card-head">
+            <div class="settings-subblock">
+              <span class="subblock-title">AI 職場手冊</span>
+              <div id="playbook-list" class="playbook-list"></div>
+              <div class="playbook-add-row">
+                <input type="text" id="playbook-new-input" class="text-input" placeholder="輸入你的工作偏好或稱呼規則...">
+                <button type="button" class="btn btn-primary btn-sm" id="playbook-add-btn">新增規則</button>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <!-- 3. 外觀與 AI -->
+        <details class="card settings-accordion" id="settings-acc-appearance">
+          <summary class="accordion-summary">
             <div class="title-group">
-              <h2 class="section-title">資料備份</h2>
+              <span class="accordion-title">外觀與 AI</span>
             </div>
-            <div class="btn-row-compact">
-              <span class="status-tag" id="app-version-tag">V2.16.2</span>
-              <span class="status-tag" id="storage-usage-tag">容量計算中</span>
+            <div class="accordion-right">
+              <span class="status-tag" id="settings-engine-tag">內建試玩</span>
+              <span class="accordion-chevron">▾</span>
             </div>
-          </div>
+          </summary>
+          <div class="accordion-body">
+            <div class="settings-subblock">
+              <div class="subblock-head">
+                <span class="subblock-title">介面主題</span>
+                <button type="button" class="btn btn-secondary btn-sm" id="settings-theme-btn">切換淺色</button>
+              </div>
+            </div>
 
-          <div class="storage-meter-wrap" id="storage-meter-wrap">
-            <div class="storage-meter-bar">
-              <div class="storage-meter-fill" id="storage-meter-fill" style="width: 0%;"></div>
+            <div class="form-stack">
+              <label class="field">
+                <span class="field-label">Gemini API Key</span>
+                <input type="password" id="gemini-api-key" class="text-input" placeholder="留空即使用內建試玩模式" autocomplete="off">
+                <span class="field-note">僅存於本機瀏覽器，絕不上傳第三方伺服器。</span>
+              </label>
+              <label class="field">
+                <span class="field-label">模型選擇</span>
+                <select id="gemini-model" class="select-input">
+                  <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+                  <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+                </select>
+              </label>
+              <div class="btn-row">
+                <button type="button" class="btn btn-primary btn-sm" id="save-ai-settings-btn">儲存設定</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="test-ai-btn">測試連線</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="clear-ai-key-btn">清除金鑰</button>
+              </div>
+              <div id="ai-test-result" class="test-result" hidden></div>
             </div>
-            <span class="field-note" id="storage-usage-note">目前為快速試玩版，資料保存在本機瀏覽器。</span>
           </div>
+        </details>
 
-          <div class="btn-row">
-            <button type="button" class="btn btn-secondary" id="export-json-btn">匯出 JSON</button>
-            <input type="file" id="import-json-input" accept="application/json,.json" hidden>
-            <button type="button" class="btn btn-secondary" id="import-json-btn">匯入 JSON</button>
-            <button type="button" class="btn btn-soft" id="export-md-btn">匯出總表</button>
-            <button type="button" class="btn btn-soft" id="prune-images-btn">清理舊圖</button>
-            <button type="button" class="btn btn-soft" id="check-update-btn">檢查更新</button>
-            <button type="button" class="btn btn-danger-ghost" id="clear-data-btn">清空資料</button>
-            <button type="button" class="btn btn-danger-ghost" id="reset-demo-btn">重置示範</button>
+        <!-- 4. 資料與版本 -->
+        <details class="card settings-accordion" id="settings-acc-data">
+          <summary class="accordion-summary">
+            <div class="title-group">
+              <span class="accordion-title">資料與版本</span>
+            </div>
+            <div class="accordion-right">
+              <span class="status-tag" id="storage-usage-tag">容量</span>
+              <span class="accordion-chevron">▾</span>
+            </div>
+          </summary>
+          <div class="accordion-body">
+            <div class="subblock-head">
+              <span class="subblock-title">目前版本</span>
+              <span class="status-tag" id="app-version-tag">V3.0.0</span>
+            </div>
+            <div class="storage-meter-wrap" id="storage-meter-wrap">
+              <div class="storage-meter-bar">
+                <div class="storage-meter-fill" id="storage-meter-fill" style="width: 0%;"></div>
+              </div>
+              <span class="field-note" id="storage-usage-note">本機容量計算中…</span>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-secondary btn-sm" id="export-json-btn">匯出 JSON</button>
+              <input type="file" id="import-json-input" accept="application/json,.json" hidden>
+              <button type="button" class="btn btn-secondary btn-sm" id="import-json-btn">匯入 JSON</button>
+              <button type="button" class="btn btn-soft btn-sm" id="export-md-btn">匯出總表</button>
+              <button type="button" class="btn btn-soft btn-sm" id="prune-images-btn">清理舊圖</button>
+              <button type="button" class="btn btn-soft btn-sm" id="check-update-btn">檢查更新</button>
+              <button type="button" class="btn btn-danger-ghost btn-sm" id="clear-data-btn">清空資料</button>
+              <button type="button" class="btn btn-danger-ghost btn-sm" id="reset-demo-btn">重置示範</button>
+            </div>
           </div>
-        </article>
+        </details>
       </div>
     </section>
   </main>
 
-  <!-- 手機底部導覽列 -->
-  <nav class="mobile-nav" aria-label="手機主導覽">
+  <!-- 手機底部導覽列（3 分頁） -->
+  <nav class="mobile-nav mobile-nav-3" aria-label="手機主導覽">
     <button type="button" class="mobile-nav-tab active" data-tab="today">
       <span class="mobile-tab-icon">◎</span>
       <span class="mobile-tab-label">今日</span>
@@ -572,15 +390,80 @@
       <span class="mobile-tab-label">看板</span>
       <span class="mobile-badge badge-amber" id="badge-board-mobile" hidden>0</span>
     </button>
-    <button type="button" class="mobile-nav-tab" data-tab="report">
-      <span class="mobile-tab-icon">▤</span>
-      <span class="mobile-tab-label">報告</span>
-    </button>
     <button type="button" class="mobile-nav-tab" data-tab="settings">
       <span class="mobile-tab-icon">⚙</span>
       <span class="mobile-tab-label">設定</span>
     </button>
   </nav>
+
+  <!-- 彈窗：全域搜尋 -->
+  <div class="modal-backdrop" id="global-search-modal" hidden>
+    <div class="modal modal-search" role="dialog" aria-modal="true" aria-labelledby="global-search-title">
+      <div class="modal-head">
+        <h2 class="modal-title" id="global-search-title">全域搜尋</h2>
+        <button type="button" class="icon-close-btn" data-close-modal="global-search-modal" aria-label="關閉">×</button>
+      </div>
+      <div class="modal-body">
+        <input
+          type="search"
+          id="global-search-input"
+          class="text-input search-input-lg"
+          placeholder="輸入關鍵字或 #標籤（同時找任務與日誌）..."
+          autocomplete="off"
+        >
+        <div class="search-filter-row" id="global-search-filters" role="group" aria-label="搜尋範圍">
+          <button type="button" class="pill pill-xs active" data-search-filter="all">全部</button>
+          <button type="button" class="pill pill-xs" data-search-filter="logs">日誌</button>
+          <button type="button" class="pill pill-xs" data-search-filter="tasks">任務</button>
+        </div>
+        <div id="global-search-results" class="search-results-wrap"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 彈窗：今日日報預覽（輕量版） -->
+  <div class="modal-backdrop" id="daily-report-modal" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="daily-report-modal-title">
+      <div class="modal-head">
+        <h2 class="modal-title" id="daily-report-modal-title">今日日報</h2>
+        <button type="button" class="icon-close-btn" data-close-modal="daily-report-modal" aria-label="關閉">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="daily-modal-head-row">
+          <input type="date" id="daily-modal-date" class="text-input daily-date-input" aria-label="日報日期">
+          <button type="button" class="btn btn-soft btn-sm" id="daily-modal-regen-btn">重新彙整</button>
+        </div>
+        <textarea
+          id="daily-modal-text"
+          class="text-area-sm daily-modal-textarea"
+          rows="10"
+          placeholder="此日期尚無原稿紀錄..."
+        ></textarea>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" data-close-modal="daily-report-modal">關閉</button>
+        <div class="btn-row-compact">
+          <button type="button" class="btn btn-secondary" id="daily-modal-line-btn" hidden>傳到 LINE</button>
+          <button type="button" class="btn btn-primary" id="daily-modal-copy-btn">複製</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 彈窗：同步狀態卡 -->
+  <div class="modal-backdrop" id="sync-status-modal" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="sync-status-modal-title">
+      <div class="modal-head">
+        <h2 class="modal-title" id="sync-status-modal-title">同步狀態</h2>
+        <button type="button" class="icon-close-btn" data-close-modal="sync-status-modal" aria-label="關閉">×</button>
+      </div>
+      <div class="modal-body" id="sync-modal-body"></div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-secondary" id="sync-modal-reconnect-btn" hidden>重連權限</button>
+        <button type="button" class="btn btn-primary" id="sync-modal-run-btn">全部同步</button>
+      </div>
+    </div>
+  </div>
 
   <!-- 彈窗：任務詳情（雙視角） -->
   <div class="modal-backdrop" id="task-modal" hidden>
@@ -661,7 +544,7 @@
           </label>
           <label class="field">
             <span class="field-label">原始來源脈絡</span>
-            <textarea id="task-raw-source" class="text-area-sm" rows="2" placeholder="LINE / Teams / Outlook 來源摘要或檔案路徑"></textarea>
+            <textarea id="task-raw-source" class="text-area-sm" rows="2" placeholder="來源摘要或檔案路徑"></textarea>
           </label>
           <div id="task-image-section" class="task-image-wrap" hidden>
             <span class="field-label">附件截圖</span>
@@ -707,7 +590,7 @@
   <div class="modal-backdrop" id="worklog-modal" hidden>
     <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="worklog-modal-title">
       <div class="modal-head">
-        <h2 class="modal-title" id="worklog-modal-title">編輯原稿</h2>
+        <h2 class="modal-title" id="worklog-modal-title">編輯紀錄</h2>
         <button type="button" class="icon-close-btn" data-close-modal="worklog-modal" aria-label="關閉">×</button>
       </div>
       <div class="modal-body">
@@ -730,17 +613,18 @@
           <label class="field">
             <span class="field-label">來源</span>
             <select id="worklog-edit-source" class="select-input">
+              <option value="手動">手動</option>
+              <option value="口述">口述</option>
               <option value="LINE">LINE</option>
+              <option value="work log">work log</option>
               <option value="Teams">Teams</option>
               <option value="Outlook">Outlook</option>
-              <option value="口述">口述</option>
               <option value="共用資料夾">共用資料夾</option>
-              <option value="手動">手動</option>
             </select>
           </label>
         </div>
         <label class="field">
-          <span class="field-label">原稿內容（含 #標籤）</span>
+          <span class="field-label">內容（含 #標籤）</span>
           <textarea id="worklog-edit-text" class="text-area-sm" rows="5" placeholder="補充數字、修改錯字或加上 #成果 #異常 #決策 #待確認"></textarea>
         </label>
       </div>
@@ -937,7 +821,7 @@
   <div class="modal-backdrop" id="batch-ai-modal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="batch-ai-modal-title">
       <div class="modal-head">
-        <h2 class="modal-title" id="batch-ai-modal-title">批次交給 AI</h2>
+        <h2 class="modal-title" id="batch-ai-modal-title">批次派工</h2>
         <button type="button" class="icon-close-btn" data-close-modal="batch-ai-modal" aria-label="關閉">×</button>
       </div>
       <div class="modal-body">
@@ -1017,32 +901,19 @@
     </div>
   </div>
 
-  <!-- 全螢幕：提詞模式 -->
-  <div class="teleprompter-overlay" id="teleprompter-overlay" hidden>
-    <div class="teleprompter-bar">
-      <span class="teleprompter-label">提詞模式</span>
-      <div class="teleprompter-controls">
-        <button type="button" class="btn btn-dark-ghost btn-sm" id="tp-smaller-btn">A-</button>
-        <button type="button" class="btn btn-dark-ghost btn-sm" id="tp-larger-btn">A+</button>
-        <button type="button" class="btn btn-primary btn-sm" id="tp-close-btn">關閉</button>
-      </div>
-    </div>
-    <div class="teleprompter-content" id="teleprompter-content"></div>
-  </div>
-
   <!-- 全螢幕：圖片燈箱 -->
   <div class="lightbox-overlay" id="lightbox-overlay" hidden>
     <button type="button" class="lightbox-close-btn" id="lightbox-close-btn" aria-label="關閉大圖">×</button>
     <img id="lightbox-img" src="" alt="放大截圖">
   </div>
 
-  <!-- 通知吐司 -->
+  <!-- 通知吐司（支援可點擊 Undo / 轉任務） -->
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
-  <script defer src="./js/storage.js?v=2.16.2"></script>
-  <script defer src="./js/ai.js?v=2.16.2"></script>
-  <script defer src="./js/folderSync.js?v=2.16.2"></script>
-  <script defer src="./js/lineSync.js?v=2.16.2"></script>
-  <script defer src="./js/app.js?v=2.16.2"></script>
+  <script defer src="./js/storage.js?v=3.0.0"></script>
+  <script defer src="./js/ai.js?v=3.0.0"></script>
+  <script defer src="./js/folderSync.js?v=3.0.0"></script>
+  <script defer src="./js/lineSync.js?v=3.0.0"></script>
+  <script defer src="./js/app.js?v=3.0.0"></script>
 </body>
 </html>
