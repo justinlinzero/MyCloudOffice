@@ -4,7 +4,7 @@
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
   const _verMeta = document.querySelector('meta[name="mco-version"]');
-  const APP_VERSION = (_verMeta && _verMeta.content ? _verMeta.content.trim() : '') || 'V3.0.1';
+  const APP_VERSION = (_verMeta && _verMeta.content ? _verMeta.content.trim() : '') || 'V3.0.2';
   const INBOX_DRAFT_KEY = 'mco_inbox_draft_v1';
   const WORKLOG_EDIT_DRAFT_KEY = 'mco_worklog_edit_draft_v1';
 

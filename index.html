@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="mco-version" content="V3.0.1">
+  <meta name="mco-version" content="V3.0.2">
   <meta name="theme-color" content="#0B1120" id="meta-theme-color">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -19,7 +19,7 @@
       }
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="./styles.css?v=3.0.1">
+  <link rel="stylesheet" href="./styles.css?v=3.0.2">
 </head>
 <body>
   <header class="app-header">
@@ -118,7 +118,13 @@
               <input type="file" id="inbox-file-input" accept="image/*" hidden>
               <button type="button" class="tool-icon-btn" id="inbox-image-btn" aria-label="貼截圖" title="貼截圖">📷</button>
               <button type="button" class="tool-icon-btn" id="inbox-voice-btn" aria-label="語音輸入" title="語音輸入">🎤</button>
-              <button type="button" class="tool-icon-btn" id="inbox-send-line-btn" aria-label="傳到 LINE" title="傳到 LINE" hidden>↗</button>
+              <button type="button" class="tool-icon-btn tool-line-btn" id="inbox-send-line-btn" aria-label="傳到 LINE" title="傳到 LINE" hidden>
+                <svg viewBox="0 0 28 28" width="22" height="22" aria-hidden="true">
+                  <rect x="0" y="0" width="28" height="28" rx="7" fill="#06C755"></rect>
+                  <path d="M14 5.2c-5.2 0-9.4 3.4-9.4 7.6 0 3.7 3.3 6.9 7.8 7.5.3.1.7.2.8.5.1.2.1.6 0 .8l-.1.8c0 .2-.2.9.8.5 1-.4 5.4-3.2 7.4-5.4 1.3-1.5 2-3 2-4.7 0-4.2-4.1-7.6-9.3-7.6z" fill="#FFFFFF"></path>
+                  <text x="14" y="14.9" text-anchor="middle" fill="#06C755" font-size="6.1" font-weight="900" font-family="system-ui,-apple-system,sans-serif" letter-spacing="-0.2">LINE</text>
+                </svg>
+              </button>
             </div>
             <div class="inbox-tools-right">
               <button type="button" class="btn btn-primary btn-record-smart" id="inbox-record-btn">記錄</button>
@@ -354,7 +360,7 @@
           <div class="accordion-body">
             <div class="subblock-head">
               <span class="subblock-title">目前版本</span>
-              <span class="status-tag" id="app-version-tag">V3.0.1</span>
+              <span class="status-tag" id="app-version-tag">V3.0.2</span>
             </div>
             <div class="storage-meter-wrap" id="storage-meter-wrap">
               <div class="storage-meter-bar">
@@ -910,10 +916,10 @@
   <!-- 通知吐司（支援可點擊 Undo / 轉任務） -->
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
-  <script defer src="./js/storage.js?v=3.0.1"></script>
-  <script defer src="./js/ai.js?v=3.0.1"></script>
-  <script defer src="./js/folderSync.js?v=3.0.1"></script>
-  <script defer src="./js/lineSync.js?v=3.0.1"></script>
-  <script defer src="./js/app.js?v=3.0.1"></script>
+  <script defer src="./js/storage.js?v=3.0.2"></script>
+  <script defer src="./js/ai.js?v=3.0.2"></script>
+  <script defer src="./js/folderSync.js?v=3.0.2"></script>
+  <script defer src="./js/lineSync.js?v=3.0.2"></script>
+  <script defer src="./js/app.js?v=3.0.2"></script>
 </body>
 </html>

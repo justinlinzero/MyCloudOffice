@@ -3462,13 +3462,37 @@ body.keyboard-open .app-main {
   margin: 0;
 }
 
-.inbox-toolbar-v3 {
+.inbox-toolbar.inbox-toolbar-v3 {
   display: flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding-top: 2px;
   margin: 0;
+}
+
+.inbox-toolbar-v3 .inbox-tools-left,
+.inbox-toolbar-v3 .inbox-tools-right {
+  width: auto;
+  flex-wrap: nowrap;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tool-line-btn {
+  padding: 0;
+}
+
+.tool-line-btn svg {
+  display: block;
+}
+
+.tool-line-btn:hover {
+  border-color: rgba(6, 199, 85, 0.65);
+  background: rgba(6, 199, 85, 0.14);
 }
 
 .tool-icon-btn {

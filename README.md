@@ -1,6 +1,6 @@
 # MyCloudOffice
 
-**MyCloudOffice** 是一款公私分明、人機協作的個人雲端辦公室 PWA 網頁 App（目前為 **V3.0.1 極簡三分頁 ＋ 單一「記錄」智能按鈕 ＋ 統一同步管線 ＋ OneDrive 圖文分離版**）。預設深色系，零建置、免 Node.js，工作資料留在你的公司 OneDrive 資料夾與私密雲端檔，深度週報與考核統一交給公司 **Claude Code** 產出。
+**MyCloudOffice** 是一款公私分明、人機協作的個人雲端辦公室 PWA 網頁 App（目前為 **V3.0.2 極簡三分頁 ＋ 單一「記錄」智能按鈕 ＋ 統一同步管線 ＋ OneDrive 圖文分離版**）。預設深色系，零建置、免 Node.js，工作資料留在你的公司 OneDrive 資料夾與私密雲端檔，深度週報與考核統一交給公司 **Claude Code** 產出。
 
 ---
 
@@ -48,7 +48,7 @@
 ## 檔案結構
 
 - `index.html`、`styles.css`：V3.0.0 三分頁精簡外殼、新彈窗（全域搜尋／今日日報／同步狀態）與響應式深／淺色樣式。
-- `manifest.json`、`icon.svg`、`sw.js`：PWA 設定與原子快取（`mycloudoffice-v3.0.1`）。
+- `manifest.json`、`icon.svg`、`sw.js`：PWA 設定與原子快取（`mycloudoffice-v3.0.2`）。
 - `js/storage.js`：State CRUD、墓碑與圖片保護合併、`mco/work log` 同日模糊原地更新解析、日報產生器、容量維護。
 - `js/ai.js`：雙引擎 AI 核心（內建試玩／可選 Gemini API）。
 - `js/folderSync.js`：OneDrive 雙向讀寫、`images/` 圖片外部化／還原、`CLAUDE.md` **v3.0.0** 與交接／週報／考核指令產生器。
