@@ -450,7 +450,7 @@
       '頂層欄位必須維持合法 UTF-8 JSON（切勿寫入任何 API Key 或個人密碼）：',
       '- `version`: 固定為 `1`',
       '- `updatedAt`: ISO 時間字串（例如 `"2026-12-29T08:00:00.000Z"`）',
-      '- `tasks`: 熱資料任務陣列（`id`、`title`、`project`、`status`: `todo|ai_working|review|waiting|done`、`priority`: `high|medium|low`、`dueDate`、`sources`、`waitingOn`、`waitingSince`、`goal`、`context`、`summary`、`blocker`、`rawSource`、`aiDraft`、`aiOptions`、`imageFile`、`createdAt`、`updatedAt`、`completedAt`）',
+      '- `tasks`: 熱資料任務陣列（`id`、`title`、`project`、`status`: `todo|in_progress|done`（舊值 `ai_working|review|waiting` 網頁會自動歸入 `in_progress`）、`priority`: `high|medium|low`、`dueDate`、`sources`、`waitingOn`、`waitingSince`、`goal`、`context`、`summary`、`blocker`、`rawSource`、`aiDraft`、`aiOptions`、`imageFile`、`createdAt`、`updatedAt`、`completedAt`）',
       '- `proposals`: 待人工拍板的提案陣列（遵守 Human-in-the-Loop，新訊息先提案等待核准）',
       '- `workLogs`: 冷資料原稿日誌陣列（`id`、`date`、`time`、`project`、`source`、`tags`、`text`、`imageFile`、`linkedTaskId`、`createdAt`、`updatedAt`）',
       '- `playbook` / `playbookUpdatedAt`：個人 AI 職場手冊規則',

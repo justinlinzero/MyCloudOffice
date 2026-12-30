@@ -5,13 +5,18 @@
 
   const STATUS_META = {
     todo: { id: 'todo', label: '待處理', dot: 'todo', tagClass: 'tag-slate' },
-    ai_working: { id: 'ai_working', label: '交給 AI', dot: 'ai_working', tagClass: 'tag-violet' },
-    review: { id: 'review', label: '待我拍板', dot: 'review', tagClass: 'tag-amber' },
-    waiting: { id: 'waiting', label: '等對方回覆', dot: 'waiting', tagClass: 'tag-teal' },
+    in_progress: { id: 'in_progress', label: '進行中', dot: 'in_progress', tagClass: 'tag-blue' },
     done: { id: 'done', label: '已完成', dot: 'done', tagClass: 'tag-emerald' }
   };
 
-  const STATUS_ORDER = ['todo', 'ai_working', 'review', 'waiting', 'done'];
+  const STATUS_ORDER = ['todo', 'in_progress', 'done'];
+
+  function normalizeStatus(status) {
+    const s = String(status || '').trim();
+    if (s === 'todo') return 'todo';
+    if (s === 'done') return 'done';
+    return 'in_progress';
+  }
 
   const PRIORITY_META = {
     high: { label: '高優先', tagClass: 'tag-rose' },
@@ -33,7 +38,7 @@
   const VALID_VIEW_GROUPS = ['status', 'matrix', 'time', 'project', 'closure', 'person', 'none'];
   const VALID_VIEW_TIME_FIELDS = ['due', 'updated', 'created', 'completed'];
   const VALID_VIEW_PRIORITIES = ['all', 'high', 'medium_low'];
-  const VALID_VIEW_STATUSES = ['all', 'active', 'todo', 'ai_working', 'review', 'waiting', 'stale', 'incomplete', 'done'];
+  const VALID_VIEW_STATUSES = ['all', 'active', 'todo', 'in_progress', 'ai_working', 'review', 'waiting', 'stale', 'incomplete', 'done'];
 
   function cloneDefaultBoardViews() {
     return DEFAULT_BOARD_VIEWS.map((v) => ({
@@ -1751,7 +1756,7 @@
     ];
     STATUS_ORDER.forEach((statusId) => {
       const label = STATUS_META[statusId].label;
-      const items = (state.tasks || []).filter((t) => t.status === statusId);
+      const items = (state.tasks || []).filter((t) => normalizeStatus(t.status) === statusId);
       lines.push('## ' + label + '（' + items.length + '）', '');
       if (items.length === 0) {
         lines.push('- （無項目）', '');
@@ -1810,6 +1815,7 @@
     STORAGE_KEY,
     STATUS_META,
     STATUS_ORDER,
+    normalizeStatus,
     PRIORITY_META,
     DEFAULT_LOG_TAGS,
     DEFAULT_BOARD_VIEWS,

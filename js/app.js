@@ -4,7 +4,7 @@
   const FS = window.MCO.FolderSync;
   const LS = window.MCO.LineSync;
   const _verMeta = document.querySelector('meta[name="mco-version"]');
-  const APP_VERSION = (_verMeta && _verMeta.content ? _verMeta.content.trim() : '') || 'V3.0.2';
+  const APP_VERSION = (_verMeta && _verMeta.content ? _verMeta.content.trim() : '') || 'V3.1.0';
   const INBOX_DRAFT_KEY = 'mco_inbox_draft_v1';
   const WORKLOG_EDIT_DRAFT_KEY = 'mco_worklog_edit_draft_v1';
 
@@ -638,7 +638,8 @@
     const proposalCount = (state.proposals || []).length;
     const pendingLine = (LS && LS.isConfigured(state.settings)) ? linePendingCount : 0;
     const todayTotal = proposalCount + pendingLine;
-    const reviewCount = (state.tasks || []).filter((t) => t.status === 'review').length;
+    const today = S.todayStr();
+    const overdueCount = (state.tasks || []).filter((t) => t && S.normalizeStatus(t.status) !== 'done' && t.dueDate && t.dueDate < today).length;
 
     ['badge-today-desktop', 'badge-today-mobile'].forEach((id) => {
       const el = $(id);
@@ -650,8 +651,8 @@
     ['badge-board-desktop', 'badge-board-mobile'].forEach((id) => {
       const el = $(id);
       if (!el) return;
-      el.hidden = reviewCount === 0;
-      el.textContent = String(reviewCount);
+      el.hidden = overdueCount === 0;
+      el.textContent = String(overdueCount);
     });
 
     const claudeMode = isClaudeMode();
@@ -902,7 +903,8 @@
 
     const parts = [];
     if (info.dueCount > 0) parts.push('逾期/今日 ' + info.dueCount);
-    if (info.reviewCount > 0) parts.push('待拍板 ' + info.reviewCount);
+    const inProgCount = (state.tasks || []).filter((t) => t && S.normalizeStatus(t.status) === 'in_progress').length;
+    if (inProgCount > 0) parts.push('進行中 ' + inProgCount);
     if (info.waitingLongCount > 0) parts.push('久候 ' + info.waitingLongCount);
     const pendingLine = (LS && LS.isConfigured(state.settings)) ? linePendingCount : 0;
     if (pendingLine > 0) parts.push('LINE ' + pendingLine);
@@ -916,10 +918,10 @@
 
     const today = S.todayStr();
     const focus = (state.tasks || []).filter((t) => {
-      if (t.status === 'done') return false;
-      if (t.status === 'review') return true;
+      const st = S.normalizeStatus(t.status);
+      if (st === 'done') return false;
       if (t.dueDate && t.dueDate <= today) return true;
-      if (t.status === 'waiting' && S.daysSince(t.waitingSince) >= 3) return true;
+      if (t.waitingSince && S.daysSince(t.waitingSince) >= 3) return true;
       return t.priority === 'high';
     }).slice(0, 8);
 
@@ -929,9 +931,10 @@
     }
 
     list.innerHTML = focus.map((t) => {
-      const meta = S.STATUS_META[t.status] || S.STATUS_META.todo;
-      const waitDays = t.status === 'waiting' ? S.daysSince(t.waitingSince) : 0;
-      const dueNote = t.status === 'waiting' && waitDays > 0
+      const st = S.normalizeStatus(t.status);
+      const meta = S.STATUS_META[st] || S.STATUS_META.todo;
+      const waitDays = st !== 'done' && t.waitingSince ? S.daysSince(t.waitingSince) : 0;
+      const dueNote = waitDays >= 3
         ? '已等 ' + waitDays + ' 天'
         : (t.dueDate ? (t.dueDate < today ? '逾期 ' + t.dueDate : '到期 ' + t.dueDate) : '未定');
 
@@ -1224,16 +1227,19 @@
   function applyViewFilters(tasks, view) {
     const f = (view && view.filters) || {};
     return tasks.filter((t) => {
+      const st = S.normalizeStatus(t.status);
       if (f.project && f.project !== 'all' && t.project !== f.project) return false;
       if (f.priority === 'high' && t.priority !== 'high') return false;
       if (f.priority === 'medium_low' && t.priority === 'high') return false;
       if (f.status && f.status !== 'all') {
-        if (f.status === 'active' && t.status === 'done') return false;
-        else if (f.status === 'stale' && !(t.status === 'waiting' && S.daysSince(t.waitingSince) >= 3)) return false;
+        if (f.status === 'active' && st === 'done') return false;
+        else if (f.status === 'stale' && !(st !== 'done' && t.waitingSince && S.daysSince(t.waitingSince) >= 3)) return false;
         else if (f.status === 'incomplete') {
           const hint = typeof S.getTaskClosureHints === 'function' ? S.getTaskClosureHints(t) : { complete: true };
           if (hint.complete) return false;
-        } else if (['todo', 'ai_working', 'review', 'waiting', 'done'].includes(f.status) && t.status !== f.status) {
+        } else if (['todo', 'in_progress', 'done'].includes(f.status) && st !== f.status) {
+          return false;
+        } else if (['ai_working', 'review', 'waiting'].includes(f.status) && st !== 'in_progress') {
           return false;
         }
       }
@@ -1246,9 +1252,10 @@
     const statusMap = {
       active: '未完成',
       todo: '待處理',
-      ai_working: '交給 AI',
-      review: '待我拍板',
-      waiting: '等對方回覆',
+      in_progress: '進行中',
+      ai_working: '進行中',
+      review: '進行中',
+      waiting: '進行中',
       stale: '久候 ≥3 天',
       incomplete: '尚缺閉環',
       done: '已完成'
@@ -1325,7 +1332,7 @@
   function sortTasksForTable(list, activeTimeField) {
     if (tableSortBy === 'default') return list;
     const prioRank = { high: 0, medium: 1, low: 2 };
-    const statusOrderMap = { todo: 0, ai_working: 1, review: 2, waiting: 3, done: 4 };
+    const statusOrderMap = { todo: 0, in_progress: 1, done: 2 };
     const mult = tableSortDir === 'desc' ? -1 : 1;
     const tf = activeTimeField || 'due';
     return list.slice().sort((a, b) => {
@@ -1339,8 +1346,8 @@
       } else if (tableSortBy === 'project') {
         cmp = String(a.project || '').localeCompare(String(b.project || ''), 'zh-Hant');
       } else if (tableSortBy === 'status') {
-        const sa = statusOrderMap[a.status] != null ? statusOrderMap[a.status] : 9;
-        const sb = statusOrderMap[b.status] != null ? statusOrderMap[b.status] : 9;
+        const sa = statusOrderMap[S.normalizeStatus(a.status)] != null ? statusOrderMap[S.normalizeStatus(a.status)] : 9;
+        const sb = statusOrderMap[S.normalizeStatus(b.status)] != null ? statusOrderMap[S.normalizeStatus(b.status)] : 9;
         cmp = sa - sb;
       } else if (tableSortBy === 'dueDate') {
         const da = getTaskTimeDate(a, tf) || '9999-99-99';
@@ -1467,18 +1474,15 @@
 
     const groupsHtml = visibleBuckets.map((b) => {
       const rows = sortTasksForTable(b.tasks, tf).map((t) => {
+        const st = S.normalizeStatus(t.status);
         const isHigh = t.priority === 'high';
-        const isRunningAI = processingTaskIds.has(t.id);
-        const isQueuedClaude = t.status === 'ai_working' && !isRunningAI;
-        const agingDays = t.status === 'waiting' ? S.daysSince(t.waitingSince) : 0;
-        const agingClass = t.status === 'waiting'
-          ? (agingDays >= 7 ? 'aging-stale' : (agingDays >= 3 ? 'aging-warn' : ''))
-          : '';
+        const agingDays = (st !== 'done' && t.waitingSince) ? S.daysSince(t.waitingSince) : 0;
+        const agingClass = agingDays >= 7 ? 'aging-stale' : (agingDays >= 3 ? 'aging-warn' : '');
 
         const dueHtml = formatTaskTimeDisplay(t, today, tf);
 
         let waitHtml = '';
-        if (t.status === 'waiting') {
+        if (st !== 'done' && t.waitingOn && t.waitingSince) {
           const wCls = agingDays >= 7 ? 'tag-rose' : (agingDays >= 3 ? 'tag-amber' : 'tag-teal');
           waitHtml = '<span class="tag ' + wCls + '">等 ' + agingDays + ' 天</span>';
         }
@@ -1501,19 +1505,10 @@
           inlineTagsHtml = '<div class="table-inline-tags"><span class="tag tag-hint">' + esc(closureHint.cardTag) + '</span></div>';
         }
 
-        let relayBtn = '';
-        if (t.status === 'todo') {
-          relayBtn = '<button type="button" class="relay-btn ai" data-relay-ai="' + esc(t.id) + '">交給 AI</button>';
-        } else if (isQueuedClaude) {
-          relayBtn = '<button type="button" class="relay-btn ai" data-copy-claude-cmd="1">複製指令</button>';
-        } else if (t.status === 'review') {
-          relayBtn = '<button type="button" class="relay-btn review" data-open-task="' + esc(t.id) + '">檢視拍板</button>';
-        } else if (t.status === 'waiting') {
-          relayBtn = '<button type="button" class="relay-btn wait" data-relay-followup="' + esc(t.id) + '">草擬催辦</button>';
-        }
+        const relayBtn = '';
 
         const statusOptionsHtml = S.STATUS_ORDER.map((sid) =>
-          '<option value="' + sid + '"' + (t.status === sid ? ' selected' : '') + '>' + esc(S.STATUS_META[sid].label) + '</option>'
+          '<option value="' + sid + '"' + (st === sid ? ' selected' : '') + '>' + esc(S.STATUS_META[sid].label) + '</option>'
         ).join('');
 
         return (
@@ -1528,7 +1523,7 @@
             '</td>' +
             '<td class="tcell-project"><span class="tag tag-blue">' + esc(t.project || '未分類') + '</span></td>' +
             '<td class="tcell-status">' +
-              '<select class="table-status-select status-' + esc(t.status) + '" data-inline-status="' + esc(t.id) + '" aria-label="任務狀態">' +
+              '<select class="table-status-select status-' + esc(st) + '" data-inline-status="' + esc(t.id) + '" aria-label="任務狀態">' +
                 statusOptionsHtml +
               '</select>' +
             '</td>' +
@@ -1613,21 +1608,11 @@
     }
 
     const filtered = applyViewFilters(getFilteredTasks(), activeView);
-    const todoVisible = filtered.filter((t) => t.status === 'todo');
-    const batchAiBtn = $('batch-ai-btn');
-    if (batchAiBtn) {
-      if (todoVisible.length > 0) {
-        batchAiBtn.hidden = false;
-        batchAiBtn.textContent = '批次 (' + todoVisible.length + ')';
-      } else {
-        batchAiBtn.hidden = true;
-      }
-    }
     const activeTimeField = boardViewBy === 'time' ? (activeView.timeField || 'due') : 'due';
     const today = S.todayStr();
     const weekEnd = S.offsetDate(7);
     const urgentCutoff = S.offsetDate(3);
-    const statusRank = { review: 0, waiting: 1, ai_working: 2, todo: 3, done: 4 };
+    const statusRank = { in_progress: 0, todo: 1, done: 2 };
     let buckets = [];
     let hiddenDoneCount = 0;
     let hiddenActiveCount = 0;
@@ -1635,10 +1620,7 @@
     if (boardViewBy === 'status') {
       buckets = S.STATUS_ORDER.map((statusId) => {
         const meta = S.STATUS_META[statusId];
-        const colTasks = filtered.filter((t) => t.status === statusId);
-        if (statusId === 'waiting') {
-          colTasks.sort((a, b) => S.daysSince(b.waitingSince) - S.daysSince(a.waitingSince));
-        }
+        const colTasks = filtered.filter((t) => S.normalizeStatus(t.status) === statusId);
         return {
           id: statusId,
           label: meta.label,
@@ -2033,7 +2015,7 @@
         }
       ];
     } else if (boardViewBy === 'person') {
-      const personRank = { waiting: 0, review: 1, ai_working: 2, todo: 3, done: 4 };
+      const personRank = { in_progress: 0, todo: 1, done: 2 };
       const pMap = new Map();
       filtered.forEach((t) => {
         const key = String(t.waitingOn || '').trim() || '未指定對象';
@@ -2152,6 +2134,7 @@
     if (!board) return;
     const isFourCol = boardViewBy === 'closure' || (boardViewBy === 'time' && activeTimeField !== 'due');
     board.classList.toggle('board-layout-table', isTable);
+    board.classList.toggle('board-cols-3', !isTable && boardViewBy === 'status');
     board.classList.toggle('board-dim-project', !isTable && (boardViewBy === 'project' || boardViewBy === 'person' || boardViewBy === 'none'));
     board.classList.toggle('board-dim-closure', !isTable && isFourCol);
     board.classList.toggle('board-dim-matrix', !isTable && boardViewBy === 'matrix');
@@ -2234,9 +2217,8 @@
 
   function renderTaskCard(t, today, opts) {
     const options = opts || {};
-    const isRunningAI = processingTaskIds.has(t.id);
-    const isQueuedClaude = t.status === 'ai_working' && !isRunningAI;
-    const statusMeta = S.STATUS_META[t.status] || S.STATUS_META.todo;
+    const st = S.normalizeStatus(t.status);
+    const statusMeta = S.STATUS_META[st] || S.STATUS_META.todo;
     const statusBadge = options.showStatusBadge
       ? '<span class="tag ' + statusMeta.tagClass + '">' + esc(statusMeta.label) + '</span>'
       : '';
@@ -2244,49 +2226,30 @@
       ? ''
       : '<span class="tag tag-blue">' + esc(t.project || '未分類') + '</span>';
     const isDraggable = options.draggable !== false;
-    const sourceTags = (t.sources || []).slice(0, 2).map((src) =>
-      '<span class="tag tag-slate">' + esc(src) + '</span>'
-    ).join('');
 
     let waitBadge = '';
     let agingClass = '';
-    if (t.status === 'waiting') {
+    if (st !== 'done' && t.waitingOn && t.waitingSince) {
       const days = S.daysSince(t.waitingSince);
       if (days >= 7) {
         agingClass = 'aging-stale';
-        waitBadge = '<span class="tag tag-rose">已等 ' + days + ' 天</span>';
+        waitBadge = '<span class="tag tag-rose">等' + esc(t.waitingOn) + ' ' + days + '天</span>';
       } else if (days >= 3) {
         agingClass = 'aging-warn';
-        waitBadge = '<span class="tag tag-amber">已等 ' + days + ' 天</span>';
+        waitBadge = '<span class="tag tag-amber">等' + esc(t.waitingOn) + ' ' + days + '天</span>';
       } else {
-        waitBadge = '<span class="tag tag-teal">已等 ' + days + ' 天</span>';
+        waitBadge = '<span class="tag tag-teal">等' + esc(t.waitingOn) + ' ' + days + '天</span>';
       }
     }
 
     let prioBadge = '';
-    if (t.priority === 'high' && t.status !== 'done') {
+    if (t.priority === 'high' && st !== 'done') {
       prioBadge = '<span class="tag tag-rose">高優先</span>';
     }
 
     const dueHtml = formatTaskTimeDisplay(t, today, options.timeField || 'due');
-
-    let relayBtn = '';
-    if (t.status === 'todo') {
-      relayBtn = '<button type="button" class="relay-btn ai" data-relay-ai="' + esc(t.id) + '">交給 AI</button>';
-    } else if (isQueuedClaude) {
-      relayBtn = '<button type="button" class="relay-btn ai" data-copy-claude-cmd="1">複製指令</button>';
-    } else if (t.status === 'review') {
-      relayBtn = '<button type="button" class="relay-btn review" data-open-task="' + esc(t.id) + '">檢視拍板</button>';
-    } else if (t.status === 'waiting') {
-      relayBtn = '<button type="button" class="relay-btn wait" data-relay-followup="' + esc(t.id) + '">草擬催辦</button>';
-    }
-
-    let bodyHtml = '<p class="task-card-summary">' + esc(t.summary || t.goal || '點擊補充任務脈絡') + '</p>';
-    if (isRunningAI) {
-      bodyHtml = '<div class="ai-working-badge">AI 整理中…</div>';
-    } else if (isQueuedClaude) {
-      bodyHtml = '<div class="claude-queue-badge">待 Claude 處理</div>';
-    }
+    const relayBtn = '';
+    const bodyHtml = '<p class="task-card-summary">' + esc(t.summary || t.goal || '點擊補充任務脈絡') + '</p>';
 
     const closureHint = typeof S.getTaskClosureHints === 'function'
       ? S.getTaskClosureHints(t)
@@ -2319,11 +2282,10 @@
       : '<h3 class="task-card-title">' + esc(t.title) + '</h3>';
 
     return (
-      '<article class="task-card ' + (isRunningAI ? 'card-ai-loading ' : '') + agingClass + '" draggable="' + (isDraggable ? 'true' : 'false') + '" data-task-id="' + esc(t.id) + '">' +
+      '<article class="task-card ' + agingClass + '" draggable="' + (isDraggable ? 'true' : 'false') + '" data-task-id="' + esc(t.id) + '">' +
         '<div class="task-card-tags">' +
           statusBadge +
           projectBadge +
-          sourceTags +
           prioBadge +
           waitBadge +
           hintBadge +
@@ -2567,30 +2529,14 @@
   function moveTaskStatus(taskId, newStatus) {
     const task = state.tasks.find((t) => t.id === taskId);
     if (!task) return;
-    if (task.status === newStatus && newStatus !== 'ai_working') return;
+    const normalized = S.normalizeStatus(newStatus);
+    const prevNormalized = S.normalizeStatus(task.status);
+    if (prevNormalized === normalized) return;
 
-    if (newStatus === 'ai_working') {
-      if (needsAiDispatchGuard(task)) {
-        renderBoard();
-        openAiGuardModal(task, false);
-        return;
-      }
-      task.status = 'ai_working';
-      task.updatedAt = new Date().toISOString();
-      persist();
-      renderBoard();
-      triggerAIForTask(task.id, false, { skipGuard: true });
-      return;
-    }
-
-    const prevStatus = task.status;
-    task.status = newStatus;
+    task.status = normalized;
     task.updatedAt = new Date().toISOString();
 
-    if (newStatus === 'waiting' && !task.waitingSince) {
-      task.waitingSince = S.todayStr();
-    }
-    if (newStatus === 'done') {
+    if (normalized === 'done') {
       task.completedAt = S.todayStr();
       persist();
       renderBoard();
@@ -2599,13 +2545,13 @@
       return;
     }
 
-    if (prevStatus === 'done' && newStatus !== 'done') {
+    if (prevNormalized === 'done' && normalized !== 'done') {
       task.completedAt = '';
     }
     persist();
     renderBoard();
     renderToday();
-    showToast('已移至「' + S.STATUS_META[newStatus].label + '」');
+    showToast('已移至「' + S.STATUS_META[normalized].label + '」');
   }
 
   async function triggerAIForTask(taskId, keepModalOpen, opts) {
@@ -3047,7 +2993,7 @@
     $('task-id').value = task.id || '';
     $('task-title').value = task.title || '';
     $('task-project').value = task.project || '';
-    $('task-status').value = task.status || 'todo';
+    $('task-status').value = S.normalizeStatus(task.status || 'todo');
     $('task-priority').value = task.priority || 'medium';
     $('task-due-date').value = task.dueDate || S.offsetDate(3);
     $('task-waiting-on').value = task.waitingOn || '';
@@ -5314,7 +5260,7 @@
         '<div>' +
           '<div class="search-group-title">📋 相關任務（' + matchedTasks.length + '）</div>' +
           matchedTasks.map((t) => {
-            const meta = S.STATUS_META[t.status] || S.STATUS_META.todo;
+            const meta = S.STATUS_META[S.normalizeStatus(t.status)] || S.STATUS_META.todo;
             return (
               '<button type="button" class="search-result-item" data-search-open-task="' + esc(t.id) + '">' +
                 '<div class="search-result-head">' +

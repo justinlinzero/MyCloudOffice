@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="mco-version" content="V3.0.2">
+  <meta name="mco-version" content="V3.1.0">
   <meta name="theme-color" content="#0B1120" id="meta-theme-color">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -19,7 +19,7 @@
       }
     } catch (e) {}
   </script>
-  <link rel="stylesheet" href="./styles.css?v=3.0.2">
+  <link rel="stylesheet" href="./styles.css?v=3.1.0">
 </head>
 <body>
   <header class="app-header">
@@ -184,7 +184,6 @@
         </select>
         <div class="board-row-btns">
           <button type="button" class="btn btn-secondary btn-sm" id="board-layout-toggle">表格</button>
-          <button type="button" class="btn btn-soft btn-sm" id="batch-ai-btn" hidden>批次派工</button>
           <button type="button" class="btn btn-primary btn-sm" id="add-task-btn">新增</button>
         </div>
       </div>
@@ -360,7 +359,7 @@
           <div class="accordion-body">
             <div class="subblock-head">
               <span class="subblock-title">目前版本</span>
-              <span class="status-tag" id="app-version-tag">V3.0.2</span>
+              <span class="status-tag" id="app-version-tag">V3.1.0</span>
             </div>
             <div class="storage-meter-wrap" id="storage-meter-wrap">
               <div class="storage-meter-bar">
@@ -498,9 +497,7 @@
             <span class="field-label">狀態</span>
             <select id="task-status" class="select-input">
               <option value="todo">待處理</option>
-              <option value="ai_working">交給 AI</option>
-              <option value="review">待我拍板</option>
-              <option value="waiting">等對方回覆</option>
+              <option value="in_progress">進行中</option>
               <option value="done">已完成</option>
             </select>
           </label>
@@ -766,12 +763,9 @@
                 <option value="all">全部</option>
                 <option value="active">未完成</option>
                 <option value="todo">待處理</option>
-                <option value="ai_working">交給 AI</option>
-                <option value="review">待我拍板</option>
-                <option value="waiting">等對方回覆</option>
-                <option value="stale">久候 3 天以上</option>
-                <option value="incomplete">尚缺閉環欄位</option>
+                <option value="in_progress">進行中</option>
                 <option value="done">已完成</option>
+                <option value="incomplete">尚缺閉環欄位</option>
               </select>
             </label>
             <label class="field">
@@ -916,10 +910,10 @@
   <!-- 通知吐司（支援可點擊 Undo / 轉任務） -->
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
-  <script defer src="./js/storage.js?v=3.0.2"></script>
-  <script defer src="./js/ai.js?v=3.0.2"></script>
-  <script defer src="./js/folderSync.js?v=3.0.2"></script>
-  <script defer src="./js/lineSync.js?v=3.0.2"></script>
-  <script defer src="./js/app.js?v=3.0.2"></script>
+  <script defer src="./js/storage.js?v=3.1.0"></script>
+  <script defer src="./js/ai.js?v=3.1.0"></script>
+  <script defer src="./js/folderSync.js?v=3.1.0"></script>
+  <script defer src="./js/lineSync.js?v=3.1.0"></script>
+  <script defer src="./js/app.js?v=3.1.0"></script>
 </body>
 </html>

@@ -4025,3 +4025,23 @@ body.keyboard-open .app-main {
     height: 32px;
   }
 }
+
+
+/* ==================== V3.1.0 3-Status Kanban (待處理 / 進行中 / 已完成) ==================== */
+.col-dot.in_progress {
+  background: var(--primary);
+}
+
+.table-status-select.status-in_progress {
+  border-color: var(--primary-border);
+  background: var(--primary-soft);
+  color: var(--nav-active-ink);
+}
+
+@media (min-width: 769px) {
+  .kanban-board.board-cols-3 {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+  }
+}
